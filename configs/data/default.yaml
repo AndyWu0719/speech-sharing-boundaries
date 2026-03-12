@@ -1,0 +1,6 @@
+asr_dataset: librispeech
+tts_dataset: libritts
+text_frontend: normalized_lowercase_graphemes
+tts_sample_rate_hz: 24000
+tts_num_mels: 80
+overlap_policy: separate_corpora

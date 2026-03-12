@@ -10,5 +10,5 @@ dist/
 outputs/
 wandb/
 artifacts/
-data/
+/data/
 *.log

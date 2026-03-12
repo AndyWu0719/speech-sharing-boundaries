@@ -1,0 +1,13 @@
+dataset_name: librispeech_phasea_clean100_devclean
+dataset_root: null
+eval_dataset_root: null
+split: train-clean-100
+eval_split: dev-clean
+sample_rate_hz: 16000
+batch_size: 6
+num_workers: 4
+n_fft: 400
+hop_length: 160
+win_length: 400
+n_mels: 80
+eval_protocol: heldout_dev_clean_decode

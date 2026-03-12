@@ -1,0 +1,10 @@
+dataset_name: librispeech
+dataset_root: null
+split: train-clean-100
+sample_rate_hz: 16000
+batch_size: 2
+num_workers: 0
+n_fft: 400
+hop_length: 160
+win_length: 400
+n_mels: 80

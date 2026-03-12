@@ -1,0 +1,32 @@
+dataset_name: unified_librispeech_large_libritts_large
+asr:
+  dataset_name: librispeech
+  dataset_root: null
+  split:
+    - train-clean-100
+    - train-clean-360
+    - train-other-500
+  sample_rate_hz: 16000
+  batch_size: 2
+  num_workers: 0
+  max_speakers: 512
+  n_fft: 400
+  hop_length: 160
+  win_length: 400
+  n_mels: 80
+tts:
+  dataset_name: libritts
+  dataset_root: null
+  split:
+    - train-clean-100
+    - train-clean-360
+    - train-other-500
+  sample_rate_hz: 24000
+  batch_size: 2
+  num_workers: 0
+  max_speakers: 512
+  n_fft: 1024
+  hop_length: 256
+  win_length: 1024
+  n_mels: 80
+  reference_mode: none
