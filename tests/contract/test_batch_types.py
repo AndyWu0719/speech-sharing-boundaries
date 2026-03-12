@@ -1,0 +1,86 @@
+from dataclasses import fields
+
+import pytest
+import torch
+
+from src.data.batch_types import ASRBatch, TTSBatch, UnifiedStepOutput
+
+
+def test_asr_batch_field_contract_is_frozen() -> None:
+    assert [field.name for field in fields(ASRBatch)] == [
+        "audio",
+        "audio_lens",
+        "text_tokens",
+        "text_lens",
+    ]
+
+
+def test_tts_batch_field_contract_is_frozen() -> None:
+    assert [field.name for field in fields(TTSBatch)] == [
+        "text_tokens",
+        "text_lens",
+        "mel",
+        "mel_lens",
+        "speaker_id",
+        "ref_audio",
+        "ref_mel",
+    ]
+
+
+def test_unified_step_output_defaults_to_empty_artifacts() -> None:
+    output = UnifiedStepOutput(losses={"total": 1.0}, metrics={"cer": 0.1})
+
+    assert output.losses == {"total": 1.0}
+    assert output.metrics == {"cer": 0.1}
+    assert output.artifacts == {}
+
+
+def test_tts_batch_allows_missing_reference_conditioning() -> None:
+    batch = TTSBatch(
+        text_tokens=torch.zeros(1, 2),
+        text_lens=torch.tensor([2]),
+        mel=torch.zeros(1, 3, 80),
+        mel_lens=torch.tensor([3]),
+        speaker_id=torch.tensor([0]),
+    )
+
+    assert batch.ref_audio is None
+    assert batch.ref_mel is None
+
+
+@pytest.mark.parametrize(
+    ("ref_audio", "ref_mel"),
+    [
+        (torch.zeros(1, 160), None),
+        (None, torch.zeros(1, 4, 80)),
+    ],
+)
+def test_tts_batch_allows_exactly_one_reference_source(
+    ref_audio: torch.Tensor | None,
+    ref_mel: torch.Tensor | None,
+) -> None:
+    batch = TTSBatch(
+        text_tokens=torch.zeros(1, 2),
+        text_lens=torch.tensor([2]),
+        mel=torch.zeros(1, 3, 80),
+        mel_lens=torch.tensor([3]),
+        speaker_id=torch.tensor([0]),
+        ref_audio=ref_audio,
+        ref_mel=ref_mel,
+    )
+
+    assert batch.ref_audio is ref_audio
+    assert batch.ref_mel is ref_mel
+
+
+def test_tts_batch_rejects_both_reference_audio_and_mel() -> None:
+    with pytest.raises(ValueError, match="exactly one of ref_audio or ref_mel may be provided"):
+        TTSBatch(
+            text_tokens=torch.zeros(1, 2),
+            text_lens=torch.tensor([2]),
+            mel=torch.zeros(1, 3, 80),
+            mel_lens=torch.tensor([3]),
+            speaker_id=torch.tensor([0]),
+            ref_audio=torch.zeros(1, 160),
+            ref_mel=torch.zeros(1, 4, 80),
+        )

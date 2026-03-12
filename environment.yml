@@ -1,0 +1,11 @@
+name: unified-asr-tts
+channels:
+  - pytorch
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch>=2.4
+  - torchaudio>=2.4
+  - pip
+  - pip:
+      - -e .[dev]

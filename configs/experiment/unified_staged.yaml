@@ -1,0 +1,14 @@
+name: unified_staged
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 4
+resume_from_checkpoint: true
+eval_batches: 1
+probe_batches: 1
+staged_shared_grad_scale: 0.1
+zc_speaker_adv_loss_weight: 1.0
+za_speaker_cls_loss_weight: 1.0
+zc_speaker_adv_loss_weight_end: 0.5
+za_speaker_cls_loss_weight_end: 1.5

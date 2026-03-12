@@ -1,0 +1,11 @@
+name: unified_factorized
+hidden_dim: 64
+encoder_layers: 1
+acoustic_dim: 24
+num_speakers: 512
+speaker_embedding_dim: 16
+tts_condition_injection: decoder_input
+grl_scale: 1.0
+speaker_loss_weight: 0.1
+f0_loss_weight: 0.01
+energy_loss_weight: 0.01

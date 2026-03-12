@@ -1,0 +1,4 @@
+cuda_visible_devices: "0"
+nproc_per_node: 1
+launcher: torchrun
+python_version_target: "3.11"

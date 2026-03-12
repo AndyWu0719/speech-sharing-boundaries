@@ -1,0 +1,5 @@
+name: scaffold
+content_latent: z_c
+acoustic_latent: z_a
+shared_trunk_target: z_c
+tts_condition_injection: decoder_input

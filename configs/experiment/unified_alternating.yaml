@@ -1,0 +1,3 @@
+name: unified_alternating
+dry_run: false
+multitask_sampling: alternating

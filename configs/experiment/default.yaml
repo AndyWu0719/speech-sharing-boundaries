@@ -1,0 +1,8 @@
+name: bootstrap
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 4
+resume_from_checkpoint: false
+readout_steps: []

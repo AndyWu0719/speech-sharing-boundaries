@@ -1,0 +1,24 @@
+defaults:
+  - task: asr_only
+  - data: default
+  - model: default
+  - trainer: default
+  - logging: default
+  - runtime: gpu23
+  - experiment: default
+  - override hydra/job_logging: disabled
+  - override hydra/hydra_logging: disabled
+  - _self_
+
+project:
+  name: unified-asr-tts-phasea-platform
+  mission: espnet2-style usable-regime baseline platform before latent-sharing comparison
+
+seed: 1337
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false

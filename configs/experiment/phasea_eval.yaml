@@ -1,0 +1,11 @@
+name: phasea_eval
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+resume_from_checkpoint: true
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 4
+asr_decode_examples: 16
+tts_artifact_examples: 16

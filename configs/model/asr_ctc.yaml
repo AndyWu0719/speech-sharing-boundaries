@@ -1,0 +1,4 @@
+name: asr_ctc
+hidden_dim: 512
+encoder_layers: 4
+n_mels: 80

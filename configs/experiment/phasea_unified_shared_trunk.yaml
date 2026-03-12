@@ -1,0 +1,12 @@
+name: phasea_unified_shared_trunk
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 16
+resume_from_checkpoint: false
+readout_steps: [40000, 80000, 120000]
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 8
+asr_decode_examples: 16

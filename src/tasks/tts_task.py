@@ -1,0 +1,350 @@
+from itertools import cycle
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+from torch.optim import AdamW
+from torch.utils.data import DataLoader
+from omegaconf import DictConfig, OmegaConf
+
+from src.data.collators import TTSCollator, TTSCollatorOutput, collate_tts_with_metadata
+from src.data.libritts import LibriTTSDataset
+from src.data.tokenizer import GraphemeTokenizer
+from src.evaluation.tts_metrics import (
+    compute_collapsed_output_rate,
+    compute_duration_ratio_median,
+    compute_finite_output_rate,
+    compute_mel_l1,
+    compute_non_silent_rate,
+    save_tts_artifacts,
+    trim_generated_mels,
+)
+from src.models.baselines.tts_mel import TTSMelModel
+from src.utils.train_progress import TrainProgressReporter
+
+
+def resolve_tts_checkpoint_path(cfg: DictConfig) -> Path | None:
+    checkpoint_path = cfg.experiment.get("checkpoint_path")
+    if checkpoint_path in (None, "", "null"):
+        return None
+    return Path(str(checkpoint_path))
+
+
+def _resolve_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda:0")
+    return torch.device("cpu")
+
+
+def _move_tts_batch(batch, device: torch.device):
+    ref_audio = None if batch.ref_audio is None else batch.ref_audio.to(device)
+    ref_mel = None if batch.ref_mel is None else batch.ref_mel.to(device)
+    return type(batch)(
+        text_tokens=batch.text_tokens.to(device),
+        text_lens=batch.text_lens.to(device),
+        mel=batch.mel.to(device),
+        mel_lens=batch.mel_lens.to(device),
+        speaker_id=batch.speaker_id.to(device),
+        ref_audio=ref_audio,
+        ref_mel=ref_mel,
+    )
+
+
+def _limit_batches(dataloader: DataLoader, max_batches: int):
+    for batch_index, batch in enumerate(dataloader, start=1):
+        yield batch
+        if max_batches > 0 and batch_index >= max_batches:
+            return
+
+
+class TTSTask:
+    def __init__(self, cfg: DictConfig) -> None:
+        self.cfg = cfg
+        self.tokenizer = GraphemeTokenizer()
+
+    def build_dataset(
+        self,
+        split_override: str | None = None,
+        dataset_root_override: str | None = None,
+    ) -> LibriTTSDataset:
+        dataset_root = self.cfg.data.get("dataset_root") if dataset_root_override is None else dataset_root_override
+        if not dataset_root:
+            raise ValueError("TTS training requires data.dataset_root to be set")
+        split = self.cfg.data.get("split") if split_override is None else split_override
+        holdout_manifest = self.cfg.data.get("holdout_manifest")
+        exclude_manifest = None
+        if split_override is None and holdout_manifest not in (None, "", "null"):
+            exclude_manifest = str(holdout_manifest)
+        return LibriTTSDataset(
+            root=Path(dataset_root),
+            split=str(split),
+            sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+            n_fft=int(self.cfg.data.n_fft),
+            hop_length=int(self.cfg.data.hop_length),
+            win_length=int(self.cfg.data.win_length),
+            n_mels=int(self.cfg.data.n_mels),
+            reference_mode=str(self.cfg.data.get("reference_mode", "none")),
+            exclude_manifest=exclude_manifest,
+        )
+
+    def build_dataloader(self) -> DataLoader:
+        return DataLoader(
+            self.build_dataset(),
+            batch_size=int(self.cfg.data.batch_size),
+            shuffle=True,
+            num_workers=int(self.cfg.data.num_workers),
+            collate_fn=TTSCollator(self.tokenizer),
+        )
+
+    def build_eval_dataloader(self) -> DataLoader:
+        eval_split = self.cfg.data.get("eval_split")
+        eval_dataset_root = self.cfg.data.get("eval_dataset_root")
+        return DataLoader(
+            self.build_dataset(
+                split_override=None if eval_split is None else str(eval_split),
+                dataset_root_override=None if eval_dataset_root in (None, "", "null") else str(eval_dataset_root),
+            ),
+            batch_size=int(self.cfg.data.batch_size),
+            shuffle=False,
+            num_workers=int(self.cfg.data.num_workers),
+            collate_fn=lambda items: collate_tts_with_metadata(items, self.tokenizer),
+        )
+
+    def build_model(self) -> TTSMelModel:
+        return TTSMelModel(
+            vocab_size=self.tokenizer.vocab_size,
+            n_mels=int(self.cfg.model.n_mels),
+            hidden_dim=int(self.cfg.model.hidden_dim),
+            encoder_layers=int(self.cfg.model.encoder_layers),
+            num_speakers=int(self.cfg.model.num_speakers),
+            speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+            use_reference_encoder=bool(self.cfg.model.use_reference_encoder),
+        )
+
+    def _length_loss(self, output: dict[str, torch.Tensor], mel_lens: torch.Tensor) -> torch.Tensor:
+        if "predicted_mel_lens_float" not in output:
+            return torch.zeros((), device=mel_lens.device)
+        return F.l1_loss(output["predicted_mel_lens_float"], mel_lens.float())
+
+    def _masked_l1(self, prediction: torch.Tensor, target: torch.Tensor, mel_lens: torch.Tensor) -> torch.Tensor:
+        max_frames = prediction.shape[1]
+        mask = torch.arange(max_frames, device=prediction.device).unsqueeze(0) < mel_lens.unsqueeze(1)
+        expanded_mask = mask.unsqueeze(-1).expand_as(prediction)
+        return torch.abs(prediction - target).mul(expanded_mask).sum() / expanded_mask.sum().clamp_min(1)
+
+    def _checkpoint_payload(
+        self,
+        model: TTSMelModel,
+        optimizer: AdamW,
+        completed_steps: int,
+        last_loss: float,
+    ) -> dict[str, object]:
+        return {
+            "task_name": str(self.cfg.task.name),
+            "model_name": str(self.cfg.model.name),
+            "completed_steps": completed_steps,
+            "last_loss": last_loss,
+            "config": OmegaConf.to_container(self.cfg, resolve=True),
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+        }
+
+    def _maybe_save_checkpoint(
+        self,
+        model: TTSMelModel,
+        optimizer: AdamW,
+        completed_steps: int,
+        last_loss: float,
+    ) -> Path | None:
+        checkpoint_path = resolve_tts_checkpoint_path(self.cfg)
+        if checkpoint_path is None:
+            return None
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(self._checkpoint_payload(model, optimizer, completed_steps, last_loss), checkpoint_path)
+        return checkpoint_path
+
+    def _maybe_load_checkpoint(
+        self,
+        model: TTSMelModel,
+        optimizer: AdamW,
+        device: torch.device,
+    ) -> int:
+        checkpoint_path = resolve_tts_checkpoint_path(self.cfg)
+        if checkpoint_path is None:
+            return 0
+        if not bool(self.cfg.experiment.get("resume_from_checkpoint", False)):
+            return 0
+        if not checkpoint_path.exists():
+            return 0
+        checkpoint = torch.load(checkpoint_path, map_location=device)
+        if checkpoint.get("task_name") != str(self.cfg.task.name):
+            raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {self.cfg.task.name}")
+        if checkpoint.get("model_name") != str(self.cfg.model.name):
+            raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {self.cfg.model.name}")
+        model.load_state_dict(checkpoint["model_state_dict"])
+        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        return int(checkpoint.get("completed_steps", 0))
+
+    def run_train(self, max_steps: int) -> dict[str, float | str]:
+        device = _resolve_device()
+        model = self.build_model().to(device)
+        optimizer = AdamW(
+            model.parameters(),
+            lr=float(self.cfg.trainer.get("learning_rate", 1.0e-3)),
+            weight_decay=float(self.cfg.trainer.get("weight_decay", 0.0)),
+        )
+        resumed_steps = self._maybe_load_checkpoint(model, optimizer, device)
+        reporter = TrainProgressReporter(
+            task_name=str(self.cfg.task.name),
+            max_steps=max_steps,
+            start_step=resumed_steps,
+            log_every_n_steps=int(self.cfg.trainer.get("log_every_n_steps", 100)),
+        )
+        reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
+        length_loss_weight = float(self.cfg.model.get("length_loss_weight", 0.05))
+
+        last_loss = 0.0
+        completed_steps = resumed_steps
+        for step_index, batch in zip(range(max_steps), cycle(self.build_dataloader()), strict=False):
+            completed_steps = resumed_steps + step_index + 1
+            batch = _move_tts_batch(batch, device)
+            optimizer.zero_grad()
+            output = model(
+                text_tokens=batch.text_tokens,
+                text_lens=batch.text_lens,
+                mel_lens=batch.mel_lens,
+                speaker_id=batch.speaker_id,
+                ref_audio=batch.ref_audio,
+                ref_mel=batch.ref_mel,
+            )
+            mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
+            length_loss = self._length_loss(output, batch.mel_lens)
+            total_loss = mel_loss_tensor + length_loss * length_loss_weight
+            total_loss.backward()
+            optimizer.step()
+            last_loss = float(total_loss.item())
+            reporter.log_step(
+                completed_steps,
+                {
+                    "loss": last_loss,
+                    "mel_loss": float(mel_loss_tensor.item()),
+                    "length_loss": float(length_loss.item()),
+                    "learning_rate": optimizer.param_groups[0]["lr"],
+                    "mel_frames": int(batch.mel_lens.max().item()),
+                },
+            )
+
+        checkpoint_path = self._maybe_save_checkpoint(model, optimizer, completed_steps, last_loss)
+        return {
+            "completed_steps": float(completed_steps),
+            "last_loss": last_loss,
+            "checkpoint_saved": float(checkpoint_path is not None),
+            "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+        }
+
+
+def load_tts_checkpoint(
+    cfg: DictConfig,
+    device: torch.device | None = None,
+) -> tuple[TTSTask, TTSMelModel, dict[str, object]]:
+    checkpoint_path = resolve_tts_checkpoint_path(cfg)
+    if checkpoint_path is None:
+        raise ValueError("TTS evaluation requires experiment.checkpoint_path")
+
+    map_location = "cpu" if device is None else device
+    checkpoint = torch.load(checkpoint_path, map_location=map_location)
+    if checkpoint.get("task_name") != str(cfg.task.name):
+        raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {cfg.task.name}")
+    if checkpoint.get("model_name") != str(cfg.model.name):
+        raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {cfg.model.name}")
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    model.load_state_dict(checkpoint["model_state_dict"])
+    if device is not None:
+        model = model.to(device)
+    return task, model, checkpoint
+
+
+def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path) -> Path:
+    configured = cfg.experiment.get("artifact_root")
+    if configured not in (None, "", "null"):
+        return Path(str(configured))
+    return checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
+
+
+def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
+    checkpoint_path = resolve_tts_checkpoint_path(cfg)
+    if checkpoint_path is None:
+        raise ValueError("TTS evaluation requires experiment.checkpoint_path")
+
+    device = _resolve_device()
+    task, model, checkpoint = load_tts_checkpoint(cfg, device=device)
+    model.eval()
+    max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
+    artifact_root = _resolve_artifact_root(cfg, checkpoint_path)
+    artifact_limit = int(cfg.experiment.get("tts_artifact_examples", 4))
+
+    tts_mel_total = 0.0
+    tts_batches = 0
+    all_trimmed_mels: list[torch.Tensor] = []
+    all_utterance_ids: list[str] = []
+    predicted_lens: list[torch.Tensor] = []
+    reference_lens: list[torch.Tensor] = []
+
+    with torch.no_grad():
+        for collated in _limit_batches(task.build_eval_dataloader(), max_eval_batches):
+            assert isinstance(collated, TTSCollatorOutput)
+            batch = _move_tts_batch(collated.batch, device)
+            teacher_output = model(
+                text_tokens=batch.text_tokens,
+                text_lens=batch.text_lens,
+                mel_lens=batch.mel_lens,
+                speaker_id=batch.speaker_id,
+                ref_audio=batch.ref_audio,
+                ref_mel=batch.ref_mel,
+            )
+            tts_mel_total += compute_mel_l1(teacher_output["mel"], batch.mel, batch.mel_lens)
+
+            generated_output = model.generate(
+                text_tokens=batch.text_tokens,
+                text_lens=batch.text_lens,
+                speaker_id=batch.speaker_id,
+                ref_audio=batch.ref_audio,
+                ref_mel=batch.ref_mel,
+            )
+            generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
+            reference_len_batch = batch.mel_lens.detach().cpu()
+            all_trimmed_mels.extend(trim_generated_mels(generated_output["mel"], generated_lens))
+            all_utterance_ids.extend(collated.metadata.utterance_id)
+            predicted_lens.append(generated_lens)
+            reference_lens.append(reference_len_batch)
+            tts_batches += 1
+
+    predicted_stack = torch.cat(predicted_lens, dim=0) if predicted_lens else torch.zeros(0, dtype=torch.long)
+    reference_stack = torch.cat(reference_lens, dim=0) if reference_lens else torch.zeros(0, dtype=torch.long)
+    artifact_count = save_tts_artifacts(
+        trimmed_mels=all_trimmed_mels,
+        utterance_ids=all_utterance_ids,
+        artifact_root=artifact_root,
+        sample_rate_hz=int(cfg.data.sample_rate_hz),
+        n_fft=int(cfg.data.n_fft),
+        hop_length=int(cfg.data.hop_length),
+        win_length=int(cfg.data.win_length),
+        n_mels=int(cfg.data.n_mels),
+        limit=artifact_limit,
+    )
+
+    return {
+        "status": "completed",
+        "checkpoint_path": str(checkpoint_path),
+        "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
+        "tts_eval_batches": float(tts_batches),
+        "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
+        "tts_finite_output_rate": compute_finite_output_rate(all_trimmed_mels),
+        "tts_non_silent_rate": compute_non_silent_rate(all_trimmed_mels),
+        "tts_duration_ratio_median": compute_duration_ratio_median(predicted_stack, reference_stack),
+        "tts_collapsed_output_rate": compute_collapsed_output_rate(all_trimmed_mels),
+        "tts_artifact_count": float(artifact_count),
+        "tts_artifact_root": str(artifact_root),
+    }

@@ -1,0 +1,32 @@
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    name: str
+    stage: str
+    description: str
+    runner_key: str
+
+
+TASK_SPECS = {
+    "asr_only": TaskSpec("asr_only", "train", "ASR-only CTC baseline.", "asr_only"),
+    "tts_only": TaskSpec("tts_only", "train", "TTS-only text-to-mel baseline.", "tts_only"),
+    "unified_full_share": TaskSpec("unified_full_share", "train", "Unified model with full sharing.", "unified_full_share"),
+    "unified_shared_trunk": TaskSpec(
+        "unified_shared_trunk",
+        "train",
+        "Unified model with shared trunk.",
+        "unified_shared_trunk",
+    ),
+    "unified_factorized": TaskSpec(
+        "unified_factorized",
+        "train",
+        "Unified model with factorized sharing.",
+        "unified_factorized",
+    ),
+}
+
+
+def get_task_spec(task_name: str) -> TaskSpec:
+    return TASK_SPECS[task_name]

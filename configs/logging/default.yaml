@@ -1,0 +1,4 @@
+provider: wandb
+mode: online
+offline_fallback: true
+log_checkpoints: true

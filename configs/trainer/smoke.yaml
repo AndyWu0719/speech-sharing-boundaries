@@ -1,0 +1,7 @@
+max_steps: 2
+precision: fp32
+ddp_backend: nccl
+gradient_clip_norm: 1.0
+learning_rate: 0.001
+weight_decay: 0.0
+log_every_n_steps: 1
