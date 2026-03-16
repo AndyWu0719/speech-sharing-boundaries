@@ -65,7 +65,7 @@ Promotion gates for the first repaired `tts_only` baseline:
 
 U1 stays intact as the stable-training reference row. U2 is the next `tts_only` repair row focused on free-running generation control rather than scale:
 
-- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair_u2`, `trainer=phasea_tts`, `experiment=phasea_tts_repair_u2`
+- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair_u2`, `trainer=phasea_tts_repair`, `experiment=phasea_tts_repair_u2`
 - eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair_u2`, `experiment=phasea_tts_repair_u2_eval`
 
 U2 keeps the practical `100M` to `180M` model-size target and changes generation semantics explicitly:
@@ -74,6 +74,14 @@ U2 keeps the practical `100M` to `180M` model-size target and changes generation
 - default `reduction_factor=2`
 - decode stops on predicted stop probability with the usual frame-budget safety cap from `model.max_speech_positions`
 - `reference_mode=none` remains the default milestone setting to avoid target leakage
+- the next-round U2 rerun should use the dedicated `phasea_tts_repair` trainer surface, not the older fixed-LR `phasea_tts` defaults
+
+`phasea_tts_repair` adds the minimum next-round training controls for U2:
+
+- deterministic reshuffle per epoch via `trainer.data_seed`
+- `trainer.lr_scheduler=linear_warmup_cosine_decay`
+- `trainer.warmup_steps`
+- `trainer.min_learning_rate`
 
 ## Official Phase A Launcher
 
@@ -166,6 +174,15 @@ Fast comparison overrides:
 - `experiment.tts_save_artifacts=true|false`
 
 Fast comparison mode uses the deterministic beginning of the eval stream for any `tts_metric_examples` cap. Use it for checkpoint-to-checkpoint trend comparison, not as a replacement for the final full eval.
+
+## TTS Readout Checkpoints
+
+For TTS train runs, `experiment.readout_steps` now means real preserved stage checkpoints, not just config intent. If `experiment.checkpoint_path=/path/to/run.pt` and `readout_steps=[20000, 40000]`, the runtime keeps:
+
+- final checkpoint: `/path/to/run.pt`
+- readout checkpoints: `/path/to/run_step20000.pt`, `/path/to/run_step40000.pt`
+
+This is the intended surface for early U2 diagnosis on future reruns; it does not require waiting for the final `100k` checkpoint before evaluating trend shifts.
 
 Current interpretation rule:
 

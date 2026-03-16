@@ -165,6 +165,22 @@ def test_tts_repair_u2_model_builds_and_targets_parameter_band() -> None:
     assert get_model_spec("tts_speecht5_repair_u2").family == "tts_only"
 
 
+def test_phasea_tts_repair_trainer_encodes_warmup_decay_defaults_for_u2() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair",
+        "model=tts_speecht5_repair_u2",
+        "trainer=phasea_tts_repair",
+        "experiment=phasea_tts_repair_u2",
+    )
+
+    assert cfg.trainer.max_steps == 100000
+    assert cfg.trainer.lr_scheduler == "linear_warmup_cosine_decay"
+    assert cfg.trainer.warmup_steps == 2000
+    assert cfg.trainer.min_learning_rate == pytest.approx(5.0e-5)
+    assert cfg.trainer.data_seed == 1337
+
+
 def test_phasea_data_and_experiment_leaves_compose() -> None:
     tts_cfg = compose_config("task=tts_only", "data=libritts_phasea_clean100_holdout", "model=tts_mel", "experiment=phasea_eval")
     assert tts_cfg.data.eval_split == "eval-heldout"

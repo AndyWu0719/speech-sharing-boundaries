@@ -1,4 +1,5 @@
-from itertools import cycle
+import json
+import math
 from pathlib import Path
 
 import torch
@@ -108,13 +109,16 @@ class TTSTask:
             exclude_manifest=exclude_manifest,
         )
 
-    def build_dataloader(self) -> DataLoader:
+    def build_dataloader(self, epoch: int = 0) -> DataLoader:
+        data_seed = int(self.cfg.trainer.get("data_seed", 0))
+        generator = torch.Generator().manual_seed(data_seed + int(epoch))
         return DataLoader(
             self.build_dataset(),
             batch_size=int(self.cfg.data.batch_size),
             shuffle=True,
             num_workers=int(self.cfg.data.num_workers),
             collate_fn=TTSCollator(self.tokenizer),
+            generator=generator,
         )
 
     def build_eval_dataloader(self) -> DataLoader:
@@ -217,6 +221,32 @@ class TTSTask:
             "optimizer_state_dict": optimizer.state_dict(),
         }
 
+    def _resolve_readout_steps(self) -> tuple[int, ...]:
+        configured = self.cfg.experiment.get("readout_steps", [])
+        if configured in (None, "", "null"):
+            return ()
+        return tuple(sorted({int(step) for step in configured if int(step) > 0}))
+
+    def _readout_checkpoint_path(self, checkpoint_path: Path, completed_steps: int) -> Path:
+        return checkpoint_path.with_name(f"{checkpoint_path.stem}_step{completed_steps}{checkpoint_path.suffix}")
+
+    def _maybe_save_readout_checkpoint(
+        self,
+        model: nn.Module,
+        optimizer: AdamW,
+        completed_steps: int,
+        last_loss: float,
+    ) -> Path | None:
+        checkpoint_path = resolve_tts_checkpoint_path(self.cfg)
+        if checkpoint_path is None:
+            return None
+        if completed_steps not in self._resolve_readout_steps():
+            return None
+        readout_path = self._readout_checkpoint_path(checkpoint_path, completed_steps)
+        readout_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(self._checkpoint_payload(model, optimizer, completed_steps, last_loss), readout_path)
+        return readout_path
+
     def _validate_batch_frame_budget(self, batch) -> None:
         model_max_speech_positions = self.cfg.model.get("max_speech_positions")
         if model_max_speech_positions in (None, "", "null"):
@@ -264,67 +294,111 @@ class TTSTask:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         return int(checkpoint.get("completed_steps", 0))
 
+    def _learning_rate_for_step(self, step_in_run: int, total_steps: int) -> float:
+        base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
+        schedule_name = str(self.cfg.trainer.get("lr_scheduler", "constant"))
+        warmup_steps = max(int(self.cfg.trainer.get("warmup_steps", 0)), 0)
+        min_learning_rate = float(self.cfg.trainer.get("min_learning_rate", base_learning_rate))
+        if schedule_name == "constant":
+            return base_learning_rate
+        if schedule_name != "linear_warmup_cosine_decay":
+            raise ValueError(f"Unsupported TTS lr_scheduler: {schedule_name}")
+
+        bounded_step = max(int(step_in_run), 0)
+        if warmup_steps > 0 and bounded_step <= warmup_steps:
+            return base_learning_rate * float(bounded_step) / float(warmup_steps)
+
+        decay_steps = max(int(total_steps) - warmup_steps, 1)
+        decay_progress = min(max(bounded_step - warmup_steps, 0) / decay_steps, 1.0)
+        cosine_scale = 0.5 * (1.0 + math.cos(math.pi * decay_progress))
+        return min_learning_rate + (base_learning_rate - min_learning_rate) * cosine_scale
+
+    def _set_optimizer_learning_rate(self, optimizer: AdamW, learning_rate: float) -> None:
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = learning_rate
+
     def run_train(self, max_steps: int) -> dict[str, float | str]:
         device = _resolve_device()
+        base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
         model = self.build_model().to(device)
         optimizer = AdamW(
             model.parameters(),
-            lr=float(self.cfg.trainer.get("learning_rate", 1.0e-3)),
+            lr=base_learning_rate,
             weight_decay=float(self.cfg.trainer.get("weight_decay", 0.0)),
         )
         resumed_steps = self._maybe_load_checkpoint(model, optimizer, device)
+        self._set_optimizer_learning_rate(optimizer, self._learning_rate_for_step(0, max_steps))
         reporter = TrainProgressReporter(
             task_name=str(self.cfg.task.name),
             max_steps=max_steps,
             start_step=resumed_steps,
             log_every_n_steps=int(self.cfg.trainer.get("log_every_n_steps", 100)),
         )
-        reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
+        reporter.log_start(
+            extra_metrics={
+                "learning_rate": optimizer.param_groups[0]["lr"],
+                "lr_scheduler": str(self.cfg.trainer.get("lr_scheduler", "constant")),
+                "warmup_steps": int(self.cfg.trainer.get("warmup_steps", 0)),
+            }
+        )
         length_loss_weight = float(self.cfg.model.get("length_loss_weight", 0.05))
         stop_loss_weight = float(self.cfg.model.get("stop_loss_weight", 0.0))
 
         last_loss = 0.0
         completed_steps = resumed_steps
-        for step_index, batch in zip(range(max_steps), cycle(self.build_dataloader()), strict=False):
-            completed_steps = resumed_steps + step_index + 1
-            batch = _move_tts_batch(batch, device)
-            self._validate_batch_frame_budget(batch)
-            optimizer.zero_grad()
-            output = model(
-                text_tokens=batch.text_tokens,
-                text_lens=batch.text_lens,
-                mel_lens=batch.mel_lens,
-                speaker_id=batch.speaker_id,
-                ref_audio=batch.ref_audio,
-                ref_mel=batch.ref_mel,
-                mel=batch.mel,
-            )
-            mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
-            length_loss = (
-                self._length_loss(output, batch.mel_lens)
-                if length_loss_weight > 0.0
-                else torch.zeros((), device=device)
-            )
-            stop_loss = (
-                self._stop_loss(output, batch.mel_lens)
-                if stop_loss_weight > 0.0
-                else torch.zeros((), device=device)
-            )
-            total_loss = mel_loss_tensor + length_loss * length_loss_weight + stop_loss * stop_loss_weight
-            total_loss.backward()
-            optimizer.step()
-            last_loss = float(total_loss.item())
-            reporter.log_step(
-                completed_steps,
-                {
-                    "loss": last_loss,
-                    "mel_loss": float(mel_loss_tensor.item()),
-                    "length_loss": float(length_loss.item()),
-                    "stop_loss": float(stop_loss.item()),
-                    "learning_rate": optimizer.param_groups[0]["lr"],
-                    "mel_frames": int(batch.mel_lens.max().item()),
-                },
-            )
+        readout_paths: list[Path] = []
+        epoch_index = 0
+        target_step = resumed_steps + max_steps
+        while completed_steps < target_step:
+            for batch in self.build_dataloader(epoch=epoch_index):
+                if completed_steps >= target_step:
+                    break
+                step_in_run = completed_steps - resumed_steps + 1
+                current_learning_rate = self._learning_rate_for_step(step_in_run, max_steps)
+                self._set_optimizer_learning_rate(optimizer, current_learning_rate)
+                completed_steps += 1
+                batch = _move_tts_batch(batch, device)
+                self._validate_batch_frame_budget(batch)
+                optimizer.zero_grad()
+                output = model(
+                    text_tokens=batch.text_tokens,
+                    text_lens=batch.text_lens,
+                    mel_lens=batch.mel_lens,
+                    speaker_id=batch.speaker_id,
+                    ref_audio=batch.ref_audio,
+                    ref_mel=batch.ref_mel,
+                    mel=batch.mel,
+                )
+                mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
+                length_loss = (
+                    self._length_loss(output, batch.mel_lens)
+                    if length_loss_weight > 0.0
+                    else torch.zeros((), device=device)
+                )
+                stop_loss = (
+                    self._stop_loss(output, batch.mel_lens)
+                    if stop_loss_weight > 0.0
+                    else torch.zeros((), device=device)
+                )
+                total_loss = mel_loss_tensor + length_loss * length_loss_weight + stop_loss * stop_loss_weight
+                total_loss.backward()
+                optimizer.step()
+                last_loss = float(total_loss.item())
+                readout_path = self._maybe_save_readout_checkpoint(model, optimizer, completed_steps, last_loss)
+                if readout_path is not None:
+                    readout_paths.append(readout_path)
+                reporter.log_step(
+                    completed_steps,
+                    {
+                        "loss": last_loss,
+                        "mel_loss": float(mel_loss_tensor.item()),
+                        "length_loss": float(length_loss.item()),
+                        "stop_loss": float(stop_loss.item()),
+                        "learning_rate": current_learning_rate,
+                        "mel_frames": int(batch.mel_lens.max().item()),
+                    },
+                )
+            epoch_index += 1
 
         checkpoint_path = self._maybe_save_checkpoint(model, optimizer, completed_steps, last_loss)
         return {
@@ -332,6 +406,8 @@ class TTSTask:
             "last_loss": last_loss,
             "checkpoint_saved": float(checkpoint_path is not None),
             "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+            "readout_checkpoint_count": float(len(readout_paths)),
+            "readout_checkpoint_paths": json.dumps([str(path) for path in readout_paths]),
         }
 
 
