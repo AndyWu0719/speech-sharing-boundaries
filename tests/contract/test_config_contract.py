@@ -117,6 +117,21 @@ def test_phasea_data_and_experiment_leaves_compose() -> None:
     assert unified_cfg.data.tts.eval_split == "eval-heldout"
 
 
+def test_phasea_fast_tts_eval_leaf_composes() -> None:
+    cfg = compose_config(
+        "task=unified_shared_trunk",
+        "data=unified_phasea_clean100_holdout",
+        "model=unified_shared_trunk",
+        "experiment=phasea_eval_fast_tts",
+    )
+
+    assert cfg.experiment.eval_modalities == "tts"
+    assert cfg.experiment.compute_asr_beam_metrics is False
+    assert cfg.experiment.tts_metric_examples == 64
+    assert cfg.experiment.tts_artifact_examples == 0
+    assert cfg.experiment.tts_save_artifacts is False
+
+
 def test_phasea_recipe_leaves_encode_new_budgets_and_readouts() -> None:
     asr_cfg = compose_config(
         "task=asr_only",

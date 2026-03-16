@@ -99,6 +99,15 @@ def _secondary_worker() -> bool:
     return int(os.environ.get("WORLD_SIZE", "1")) > 1 and int(os.environ.get("LOCAL_RANK", "0")) != 0
 
 
+def _resolve_unified_eval_modalities(cfg: DictConfig) -> set[str]:
+    modalities = str(cfg.experiment.get("eval_modalities", "all"))
+    if modalities == "all":
+        return {"asr", "tts"}
+    if modalities in {"asr", "tts"}:
+        return {modalities}
+    raise ValueError(f"Unsupported experiment.eval_modalities value: {modalities}")
+
+
 def _canonical_metadata_summary(model: torch.nn.Module) -> dict[str, object]:
     metadata = getattr(model, "metadata", None)
     if metadata is None:
@@ -716,9 +725,15 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     task, model, checkpoint = load_unified_checkpoint(cfg, device=device)
     canonical_metadata = _canonical_metadata_summary(model)
     model.eval()
+    eval_modalities = _resolve_unified_eval_modalities(cfg)
+    evaluate_asr = "asr" in eval_modalities
+    evaluate_tts = "tts" in eval_modalities
+    compute_asr_beam_metrics = evaluate_asr and bool(cfg.experiment.get("compute_asr_beam_metrics", True))
+    tts_metric_examples = max(0, int(cfg.experiment.get("tts_metric_examples", 0)))
+    tts_save_artifacts = bool(cfg.experiment.get("tts_save_artifacts", True))
     ctc_loss = torch.nn.CTCLoss(blank=task.tokenizer.token_to_id["<pad>"], zero_infinity=True)
-    asr_loader = task.build_asr_eval_dataloader()
-    tts_loader = task.build_tts_eval_dataloader()
+    asr_loader = task.build_asr_eval_dataloader() if evaluate_asr else None
+    tts_loader = task.build_tts_eval_dataloader() if evaluate_tts else None
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
     artifact_root = cfg.experiment.get("artifact_root")
     artifact_limit = int(cfg.experiment.get("tts_artifact_examples", 4))
@@ -744,120 +759,149 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     blank_id = task.tokenizer.token_to_id["<pad>"]
 
     with torch.no_grad():
-        for collated in _limit_batches(asr_loader, max_eval_batches):
-            batch = _move_asr_batch(collated.batch, device)
-            output = model.forward_asr(batch)
-            probabilities = F.softmax(output["logits"], dim=-1)
-            argmax_tokens = output["logits"].argmax(dim=-1)
-            for row_probabilities, row_argmax, row_length in zip(probabilities, argmax_tokens, output["logit_lens"], strict=True):
-                length = int(row_length.item())
-                blank_argmax_total += float((row_argmax[:length] == blank_id).float().sum().item())
-                blank_mass_total += float(row_probabilities[:length, blank_id].sum().item())
-                total_frames += length
-            log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
-            targets = task._flatten_targets(batch.text_tokens, batch.text_lens)
-            asr_loss_total += float(ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens).item())
-            asr_utterance_ids.extend(collated.metadata.utterance_id)
-            references.extend(decode_references(task.tokenizer, batch.text_tokens, batch.text_lens))
-            greedy_hypotheses.extend(ctc_greedy_decode(task.tokenizer, output["logits"], output["logit_lens"]))
-            beam_hypotheses.extend(
-                ctc_beam_decode(task.tokenizer, output["logits"], output["logit_lens"], beam_size=beam_size)
-            )
-            asr_batches += 1
+        if evaluate_asr and asr_loader is not None:
+            for collated in _limit_batches(asr_loader, max_eval_batches):
+                batch = _move_asr_batch(collated.batch, device)
+                output = model.forward_asr(batch)
+                probabilities = F.softmax(output["logits"], dim=-1)
+                argmax_tokens = output["logits"].argmax(dim=-1)
+                for row_probabilities, row_argmax, row_length in zip(
+                    probabilities, argmax_tokens, output["logit_lens"], strict=True
+                ):
+                    length = int(row_length.item())
+                    blank_argmax_total += float((row_argmax[:length] == blank_id).float().sum().item())
+                    blank_mass_total += float(row_probabilities[:length, blank_id].sum().item())
+                    total_frames += length
+                log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
+                targets = task._flatten_targets(batch.text_tokens, batch.text_lens)
+                asr_loss_total += float(ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens).item())
+                asr_utterance_ids.extend(collated.metadata.utterance_id)
+                references.extend(decode_references(task.tokenizer, batch.text_tokens, batch.text_lens))
+                greedy_hypotheses.extend(ctc_greedy_decode(task.tokenizer, output["logits"], output["logit_lens"]))
+                if compute_asr_beam_metrics:
+                    beam_hypotheses.extend(
+                        ctc_beam_decode(task.tokenizer, output["logits"], output["logit_lens"], beam_size=beam_size)
+                    )
+                asr_batches += 1
 
-        for collated in _limit_batches(tts_loader, max_eval_batches):
-            metadata: TTSBatchMetadata = collated.metadata
-            moved_batch = _move_tts_batch(collated.batch, device)
-            output = model.forward_tts(moved_batch)
-            tts_mel_total += compute_mel_l1(output["mel"], moved_batch.mel, moved_batch.mel_lens)
-            if hasattr(model, "generate_tts"):
-                generated_output = model.generate_tts(moved_batch)
-            else:
-                generated_output = {
-                    "mel": output["mel"],
-                    "predicted_mel_lens": moved_batch.mel_lens,
-                }
-            generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
-            tts_trimmed_mels.extend(trim_generated_mels(generated_output["mel"], generated_lens))
-            tts_reference_mels.extend(trim_reference_mels(moved_batch.mel, moved_batch.mel_lens.detach().cpu()))
-            tts_utterance_ids.extend(metadata.utterance_id)
-            tts_references.extend(decode_references(task.tokenizer, moved_batch.text_tokens, moved_batch.text_lens))
-            tts_predicted_lens.append(generated_lens)
-            tts_reference_lens.append(moved_batch.mel_lens.detach().cpu())
-            tts_batches += 1
+        if evaluate_tts and tts_loader is not None:
+            for collated in _limit_batches(tts_loader, max_eval_batches):
+                metadata: TTSBatchMetadata = collated.metadata
+                moved_batch = _move_tts_batch(collated.batch, device)
+                output = model.forward_tts(moved_batch)
+                tts_mel_total += compute_mel_l1(output["mel"], moved_batch.mel, moved_batch.mel_lens)
+                if hasattr(model, "generate_tts"):
+                    generated_output = model.generate_tts(moved_batch)
+                else:
+                    generated_output = {
+                        "mel": output["mel"],
+                        "predicted_mel_lens": moved_batch.mel_lens,
+                    }
+                generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
+                tts_trimmed_mels.extend(trim_generated_mels(generated_output["mel"], generated_lens))
+                tts_reference_mels.extend(trim_reference_mels(moved_batch.mel, moved_batch.mel_lens.detach().cpu()))
+                tts_utterance_ids.extend(metadata.utterance_id)
+                tts_references.extend(decode_references(task.tokenizer, moved_batch.text_tokens, moved_batch.text_lens))
+                tts_predicted_lens.append(generated_lens)
+                tts_reference_lens.append(moved_batch.mel_lens.detach().cpu())
+                tts_batches += 1
 
-    greedy_non_empty_rate = 0.0 if not greedy_hypotheses else sum(1 for text in greedy_hypotheses if text != "") / len(greedy_hypotheses)
-    beam_non_empty_rate = 0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
-    greedy_wer = compute_wer(references, greedy_hypotheses)
-    greedy_cer = compute_cer(references, greedy_hypotheses)
-    beam_wer = compute_wer(references, beam_hypotheses)
-    beam_cer = compute_cer(references, beam_hypotheses)
-    predicted_stack = torch.cat(tts_predicted_lens, dim=0) if tts_predicted_lens else torch.zeros(0, dtype=torch.long)
-    reference_stack = torch.cat(tts_reference_lens, dim=0) if tts_reference_lens else torch.zeros(0, dtype=torch.long)
     resolved_artifact_root = (
         Path(str(artifact_root))
         if artifact_root not in (None, "", "null")
         else checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
-    )
-    decode_sample_count = save_decode_samples(
-        artifact_root=resolved_artifact_root,
-        utterance_ids=asr_utterance_ids,
-        references=references,
-        greedy_hypotheses=greedy_hypotheses,
-        beam_hypotheses=beam_hypotheses,
-        limit=decode_limit,
-    )
-    artifact_count = save_tts_artifacts(
-        trimmed_mels=tts_trimmed_mels,
-        utterance_ids=tts_utterance_ids,
-        artifact_root=resolved_artifact_root,
-        sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
-        n_fft=int(cfg.data.tts.n_fft),
-        hop_length=int(cfg.data.tts.hop_length),
-        win_length=int(cfg.data.tts.win_length),
-        n_mels=int(cfg.data.tts.n_mels),
-        limit=artifact_limit,
-    )
-    generated_tts_summary = summarize_generated_tts_outputs(
-        predicted_mels=tts_trimmed_mels,
-        reference_mels=tts_reference_mels,
-        references=tts_references,
-        sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
-        n_fft=int(cfg.data.tts.n_fft),
-        hop_length=int(cfg.data.tts.hop_length),
-        win_length=int(cfg.data.tts.win_length),
-        n_mels=int(cfg.data.tts.n_mels),
-        asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
     )
 
     summary: dict[str, object] = {
         "status": "completed",
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
-        "asr_eval_batches": float(asr_batches),
-        "tts_eval_batches": float(tts_batches),
-        "asr_ctc_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
-        "asr_blank_argmax_rate": 0.0 if total_frames == 0 else blank_argmax_total / total_frames,
-        "asr_blank_probability_mass": 0.0 if total_frames == 0 else blank_mass_total / total_frames,
-        "asr_greedy_non_empty_rate": greedy_non_empty_rate,
-        "asr_beam_non_empty_rate": beam_non_empty_rate,
-        "asr_wer": greedy_wer,
-        "asr_cer": greedy_cer,
-        "asr_greedy_wer": greedy_wer,
-        "asr_greedy_cer": greedy_cer,
-        "asr_beam_wer": beam_wer,
-        "asr_beam_cer": beam_cer,
-        "asr_decode_sample_count": float(decode_sample_count),
-        "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
-        "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
-        "tts_finite_output_rate": compute_finite_output_rate(tts_trimmed_mels),
-        "tts_non_silent_rate": compute_non_silent_rate(tts_trimmed_mels),
-        "tts_duration_ratio_median": compute_duration_ratio_median(predicted_stack, reference_stack),
-        "tts_collapsed_output_rate": compute_collapsed_output_rate(tts_trimmed_mels),
-        "tts_artifact_count": float(artifact_count),
-        "tts_artifact_root": str(resolved_artifact_root),
     }
-    summary.update(generated_tts_summary)
+
+    if evaluate_asr:
+        greedy_non_empty_rate = 0.0 if not greedy_hypotheses else sum(1 for text in greedy_hypotheses if text != "") / len(greedy_hypotheses)
+        greedy_wer = compute_wer(references, greedy_hypotheses)
+        greedy_cer = compute_cer(references, greedy_hypotheses)
+        summary.update(
+            {
+                "asr_eval_batches": float(asr_batches),
+                "asr_ctc_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
+                "asr_blank_argmax_rate": 0.0 if total_frames == 0 else blank_argmax_total / total_frames,
+                "asr_blank_probability_mass": 0.0 if total_frames == 0 else blank_mass_total / total_frames,
+                "asr_greedy_non_empty_rate": greedy_non_empty_rate,
+                "asr_wer": greedy_wer,
+                "asr_cer": greedy_cer,
+                "asr_greedy_wer": greedy_wer,
+                "asr_greedy_cer": greedy_cer,
+            }
+        )
+        if compute_asr_beam_metrics:
+            beam_non_empty_rate = 0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
+            beam_wer = compute_wer(references, beam_hypotheses)
+            beam_cer = compute_cer(references, beam_hypotheses)
+            decode_sample_count = save_decode_samples(
+                artifact_root=resolved_artifact_root,
+                utterance_ids=asr_utterance_ids,
+                references=references,
+                greedy_hypotheses=greedy_hypotheses,
+                beam_hypotheses=beam_hypotheses,
+                limit=decode_limit,
+            )
+            summary.update(
+                {
+                    "asr_beam_non_empty_rate": beam_non_empty_rate,
+                    "asr_beam_wer": beam_wer,
+                    "asr_beam_cer": beam_cer,
+                    "asr_decode_sample_count": float(decode_sample_count),
+                    "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
+                }
+            )
+
+    if evaluate_tts:
+        predicted_stack = torch.cat(tts_predicted_lens, dim=0) if tts_predicted_lens else torch.zeros(0, dtype=torch.long)
+        reference_stack = torch.cat(tts_reference_lens, dim=0) if tts_reference_lens else torch.zeros(0, dtype=torch.long)
+        artifact_count = 0
+        if tts_save_artifacts:
+            artifact_count = save_tts_artifacts(
+                trimmed_mels=tts_trimmed_mels,
+                utterance_ids=tts_utterance_ids,
+                artifact_root=resolved_artifact_root,
+                sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
+                n_fft=int(cfg.data.tts.n_fft),
+                hop_length=int(cfg.data.tts.hop_length),
+                win_length=int(cfg.data.tts.win_length),
+                n_mels=int(cfg.data.tts.n_mels),
+                limit=artifact_limit,
+            )
+        metric_limit = None if tts_metric_examples <= 0 else tts_metric_examples
+        expensive_trimmed_mels = tts_trimmed_mels[:metric_limit]
+        expensive_reference_mels = tts_reference_mels[:metric_limit]
+        expensive_references = tts_references[:metric_limit]
+        generated_tts_summary = summarize_generated_tts_outputs(
+            predicted_mels=expensive_trimmed_mels,
+            reference_mels=expensive_reference_mels,
+            references=expensive_references,
+            sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
+            n_fft=int(cfg.data.tts.n_fft),
+            hop_length=int(cfg.data.tts.hop_length),
+            win_length=int(cfg.data.tts.win_length),
+            n_mels=int(cfg.data.tts.n_mels),
+            asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+        )
+        summary.update(
+            {
+                "tts_eval_batches": float(tts_batches),
+                "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
+                "tts_finite_output_rate": compute_finite_output_rate(tts_trimmed_mels),
+                "tts_non_silent_rate": compute_non_silent_rate(tts_trimmed_mels),
+                "tts_duration_ratio_median": compute_duration_ratio_median(predicted_stack, reference_stack),
+                "tts_collapsed_output_rate": compute_collapsed_output_rate(tts_trimmed_mels),
+                "tts_artifact_count": float(artifact_count),
+                "tts_artifact_root": str(resolved_artifact_root),
+            }
+        )
+        summary.update(generated_tts_summary)
+
     summary.update(canonical_metadata)
     return summary
 

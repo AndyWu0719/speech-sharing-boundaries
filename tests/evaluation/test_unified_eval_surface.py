@@ -1,0 +1,253 @@
+import math
+import struct
+import wave
+from pathlib import Path
+
+from hydra import compose, initialize_config_dir
+import torch
+
+from src.tasks.unified_task import UnifiedTask, run_unified_evaluation
+
+
+CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
+
+
+def compose_config(*overrides: str):
+    with initialize_config_dir(version_base=None, config_dir=str(CONFIG_DIR)):
+        return compose(config_name="config", overrides=list(overrides))
+
+
+def _write_wav(path: Path, sample_rate: int, duration_s: float, frequency_hz: float) -> None:
+    num_samples = int(sample_rate * duration_s)
+    amplitude = 0.2
+    frames = bytearray()
+    for sample_index in range(num_samples):
+        value = amplitude * math.sin(2.0 * math.pi * frequency_hz * sample_index / sample_rate)
+        frames.extend(struct.pack("<h", int(value * 32767.0)))
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(bytes(frames))
+
+
+def _build_tiny_librispeech(root: Path) -> Path:
+    entries = [
+        ("19", "198", "19-198-0000", "Shared content", 180.0, 0.35),
+        ("20", "199", "20-199-0000", "Different speaker", 250.0, 0.38),
+    ]
+    for speaker_id, chapter_id, utterance_id, text, frequency_hz, duration_s in entries:
+        split_dir = root / "train-clean-100" / speaker_id / chapter_id
+        transcript_path = split_dir / f"{speaker_id}-{chapter_id}.trans.txt"
+        _write_wav(split_dir / f"{utterance_id}.wav", 16000, duration_s, frequency_hz)
+        transcript_path.write_text(f"{utterance_id} {text}\n")
+    return root
+
+
+def _build_tiny_libritts(root: Path) -> Path:
+    entries = [
+        ("41", "12", "41_12_000001", "Factorized sharing works", 220.0, 0.30),
+        ("42", "15", "42_15_000001", "Mel targets stay simple", 330.0, 0.33),
+    ]
+    for speaker_id, chapter_id, utterance_id, text, frequency_hz, duration_s in entries:
+        utterance_dir = root / "train-clean-100" / speaker_id / chapter_id
+        _write_wav(utterance_dir / f"{utterance_id}.wav", 24000, duration_s, frequency_hz)
+        (utterance_dir / f"{utterance_id}.normalized.txt").write_text(text)
+    return root
+
+
+def _build_unified_checkpoint_cfg(tmp_path: Path, *overrides: str):
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "unified_eval.pt"
+    artifact_root = tmp_path / "artifacts"
+    cfg = compose_config(
+        "task=unified_shared_trunk",
+        "data=unified_librispeech_libritts",
+        "model=unified_shared_trunk",
+        "experiment=unified_staged",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.asr.batch_size=2",
+        "data.asr.num_workers=0",
+        "data.tts.batch_size=2",
+        "data.tts.num_workers=0",
+        "data.asr.split=train-clean-100",
+        "data.tts.split=train-clean-100",
+        f"data.asr.dataset_root={asr_root}",
+        f"data.tts.dataset_root={tts_root}",
+        "model.hidden_dim=48",
+        "model.encoder_layers=1",
+        "model.speaker_embedding_dim=16",
+        "model.num_speakers=64",
+        "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+        *overrides,
+    )
+    task = UnifiedTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+    return cfg, artifact_root
+
+
+def test_unified_eval_defaults_keep_asr_beam_metrics_and_tts_artifacts(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(tmp_path)
+    calls: dict[str, bool] = {"artifacts": False}
+
+    def _fake_save_tts_artifacts(**kwargs):
+        calls["artifacts"] = True
+        return 2
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", _fake_save_tts_artifacts)
+    monkeypatch.setattr(
+        "src.tasks.unified_task.summarize_generated_tts_outputs",
+        lambda **kwargs: {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_waveform_pesq": 4.5,
+            "tts_stoi": 1.0,
+            "tts_estoi": 1.0,
+            "tts_mcd": 0.0,
+        },
+    )
+
+    summary = run_unified_evaluation(cfg)
+
+    assert "asr_beam_non_empty_rate" in summary
+    assert "asr_beam_wer" in summary
+    assert "asr_beam_cer" in summary
+    assert calls["artifacts"] is True
+    assert summary["tts_artifact_count"] == 2.0
+
+
+def test_unified_eval_modalities_tts_skips_asr_dataloader(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(tmp_path, "+experiment.eval_modalities=tts")
+
+    def _unexpected_asr_loader(self):
+        raise AssertionError("ASR eval dataloader should be skipped in TTS-only eval mode")
+
+    monkeypatch.setattr(UnifiedTask, "build_asr_eval_dataloader", _unexpected_asr_loader)
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr(
+        "src.tasks.unified_task.summarize_generated_tts_outputs",
+        lambda **kwargs: {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_waveform_pesq": 4.5,
+            "tts_stoi": 1.0,
+            "tts_estoi": 1.0,
+            "tts_mcd": 0.0,
+        },
+    )
+
+    summary = run_unified_evaluation(cfg)
+
+    assert "tts_mel_l1" in summary
+    assert "asr_ctc_loss" not in summary
+    assert "asr_beam_wer" not in summary
+
+
+def test_unified_eval_can_skip_beam_metrics(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(
+        tmp_path,
+        "+experiment.eval_modalities=asr",
+        "+experiment.compute_asr_beam_metrics=false",
+    )
+
+    def _unexpected_beam_decode(*args, **kwargs):
+        raise AssertionError("Beam decode should be skipped when compute_asr_beam_metrics=false")
+
+    monkeypatch.setattr("src.tasks.unified_task.ctc_beam_decode", _unexpected_beam_decode)
+
+    summary = run_unified_evaluation(cfg)
+
+    assert "asr_ctc_loss" in summary
+    assert "asr_greedy_wer" in summary
+    assert "asr_beam_wer" not in summary
+    assert "tts_mel_l1" not in summary
+
+
+def test_unified_eval_tts_metric_examples_caps_expensive_metrics_only(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(
+        tmp_path,
+        "+experiment.eval_modalities=tts",
+        "+experiment.tts_metric_examples=1",
+        "+experiment.tts_save_artifacts=false",
+    )
+    calls: dict[str, int] = {}
+
+    def _fake_compute_finite_output_rate(trimmed_mels):
+        calls["usability_examples"] = len(trimmed_mels)
+        return 1.0
+
+    def _fake_summarize_generated_tts_outputs(*, predicted_mels, reference_mels, references, **kwargs):
+        calls["expensive_examples"] = len(predicted_mels)
+        return {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_waveform_pesq": 4.5,
+            "tts_stoi": 1.0,
+            "tts_estoi": 1.0,
+            "tts_mcd": 0.0,
+        }
+
+    monkeypatch.setattr("src.tasks.unified_task.compute_finite_output_rate", _fake_compute_finite_output_rate)
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr("src.tasks.unified_task.summarize_generated_tts_outputs", _fake_summarize_generated_tts_outputs)
+
+    summary = run_unified_evaluation(cfg)
+
+    assert summary["tts_finite_output_rate"] == 1.0
+    assert calls["usability_examples"] == 2
+    assert calls["expensive_examples"] == 1
+
+
+def test_unified_eval_can_skip_tts_artifact_writes(monkeypatch, tmp_path: Path) -> None:
+    cfg, artifact_root = _build_unified_checkpoint_cfg(
+        tmp_path,
+        "+experiment.eval_modalities=tts",
+        "+experiment.tts_save_artifacts=false",
+    )
+
+    def _unexpected_save_tts_artifacts(**kwargs):
+        raise AssertionError("TTS artifacts should be skipped when tts_save_artifacts=false")
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", _unexpected_save_tts_artifacts)
+    monkeypatch.setattr(
+        "src.tasks.unified_task.summarize_generated_tts_outputs",
+        lambda **kwargs: {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_waveform_pesq": 4.5,
+            "tts_stoi": 1.0,
+            "tts_estoi": 1.0,
+            "tts_mcd": 0.0,
+        },
+    )
+
+    summary = run_unified_evaluation(cfg)
+
+    assert summary["tts_artifact_count"] == 0.0
+    assert not artifact_root.exists()

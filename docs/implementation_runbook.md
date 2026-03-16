@@ -93,6 +93,20 @@ Signal domains:
 
 Human MOS remains the gold-standard human evaluation and is not automated here. Until a frozen vocoder is introduced, waveform metrics in this repo should be interpreted as objective checks on Griffin-Lim reconstructions, not as direct human-perceptual replacements.
 
+Unified evaluation now has two explicit surfaces:
+
+- full eval: `experiment=phasea_eval` keeps the default combined ASR+TTS readout, ASR beam metrics, and artifact generation
+- fast comparison eval: `experiment=phasea_eval_fast_tts` is for faster 40k/80k/120k checkpoint trend comparison and keeps only the TTS-side path with bounded expensive metrics and no artifact writes by default
+
+Fast comparison overrides:
+
+- `experiment.eval_modalities=all|tts|asr`
+- `experiment.compute_asr_beam_metrics=true|false`
+- `experiment.tts_metric_examples=<int>`
+- `experiment.tts_save_artifacts=true|false`
+
+Fast comparison mode uses the deterministic beginning of the eval stream for any `tts_metric_examples` cap. Use it for checkpoint-to-checkpoint trend comparison, not as a replacement for the final full eval.
+
 ## Canonical Phase B Surface
 
 The canonical comparison family is implemented in code and Hydra config:

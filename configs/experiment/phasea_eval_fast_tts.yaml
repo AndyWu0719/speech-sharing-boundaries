@@ -1,0 +1,15 @@
+name: phasea_eval_fast_tts
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+resume_from_checkpoint: true
+eval_batches: 8
+probe_batches: 0
+eval_modalities: tts
+compute_asr_beam_metrics: false
+asr_beam_size: 4
+asr_decode_examples: 0
+tts_metric_examples: 64
+tts_artifact_examples: 0
+tts_save_artifacts: false

@@ -1091,6 +1091,70 @@ def test_unified_shared_trunk_phasea_holdout_evaluation_uses_explicit_tts_eval_s
     assert {entry["utterance_id"] for entry in manifest} == {"42_15_000002"}
 
 
+def test_unified_shared_trunk_phasea_fast_tts_eval_skips_asr_metrics_and_artifacts(tmp_path: Path) -> None:
+    asr_root = _build_multi_split_librispeech(tmp_path / "librispeech")
+    tts_root = _build_split_specific_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "shared_trunk_fast_tts.pt"
+    artifact_root = tmp_path / "shared_trunk_fast_tts_artifacts"
+
+    train_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.train",
+            "task=unified_shared_trunk",
+            "data=unified_phasea_clean100_holdout",
+            "model=unified_shared_trunk",
+            "experiment=unified_staged",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            f"data.asr.dataset_root={asr_root}",
+            f"data.tts.dataset_root={tts_root}",
+            f"experiment.checkpoint_path={checkpoint_path}",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert train_result.returncode == 0, train_result.stderr
+
+    eval_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.evaluate",
+            "task=unified_shared_trunk",
+            "data=unified_phasea_clean100_holdout",
+            "model=unified_shared_trunk",
+            "experiment=phasea_eval_fast_tts",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+            f"data.asr.dataset_root={asr_root}",
+            f"data.tts.dataset_root={tts_root}",
+            f"experiment.checkpoint_path={checkpoint_path}",
+            f"experiment.artifact_root={artifact_root}",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert eval_result.returncode == 0, eval_result.stderr
+    assert "tts_finite_output_rate:" in eval_result.stdout
+    assert "tts_asr_wer:" in eval_result.stdout
+    assert "tts_mcd:" in eval_result.stdout
+    assert "asr_blank_argmax_rate:" not in eval_result.stdout
+    assert "asr_beam_non_empty_rate:" not in eval_result.stdout
+    assert "asr_beam_wer:" not in eval_result.stdout
+    assert "tts_artifact_count: 0.0" in eval_result.stdout
+    assert not artifact_root.exists()
+
+
 def test_unified_tts_path_respects_frozen_tts_contract(tmp_path: Path) -> None:
     corpus_root = _build_tiny_libritts(tmp_path / "libritts")
     dataset = LibriTTSDataset(
