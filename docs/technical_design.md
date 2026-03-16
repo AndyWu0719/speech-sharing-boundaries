@@ -75,15 +75,47 @@ Hydra groups remain:
 - launcher: `torchrun`
 - default visible GPUs: `2,3`
 - single-GPU fallback remains available
-- conda-based Python `3.11` environment is the recommended setup path
+- all official train / evaluate / probe runs should use conda env `unified-asr-tts` unless explicitly overridden
+- Hydra config composition is mandatory for train / evaluate / probe entrypoints
+- staged unified runs must preserve `40k`, `80k`, and `120k` checkpoints if later checkpoint comparison is required
 
 ## Evaluation
 
 - `src.evaluate` is the held-out readout path for ASR and TTS
 - `phasea_eval` is the common held-out eval leaf
+- `phasea_eval_fast_tts` exists only for checkpoint trend comparison; it is not a replacement for the full eval surface
 - probes remain available, but they are not the promotion gate in Phase A
 - the first promotion gate is a usable unified checkpoint family, not probe separation
+- the legacy/default TTS eval surface still supports Griffin-Lim waveform artifacts for diagnostics
+- the repaired TTS eval surface adds an explicit frozen-vocoder path and still does not replace human listening tests
 
 ## Archive Boundary
 
 Factorized and stronger-validation code paths remain in the repo for later reproducibility, but they are no longer the main comparison surface for the current research question. The legacy small unified leaves remain available for compatibility and exploratory reference. Capacity-matched sharing claims should be made against the canonical `300M` family, not against the older toy-scale rows.
+
+## Current Phase Decision
+
+The current blocker is not ASR. The current blocker is TTS intelligibility. That means:
+
+- do not make sharing-boundary claims from the present Phase A/U0 TTS results
+- do not promote to canonical Phase B comparison yet
+- treat TTS repair as the next gating milestone
+
+## U1 TTS Repair Baseline
+
+- the first repair milestone is a separate `tts_only` row: `model=tts_speecht5_repair`
+- keep the current `tts_mel` baseline intact for regression comparison; do not mutate it in place
+- the repaired row targets roughly `100M` to `180M` parameters
+- reuse the canonical transformer building blocks where practical:
+  - transformer text encoder
+  - decoder-side acoustic model
+  - stronger speaker conditioning via the SpeechT5-style speaker/reference encoder
+  - postnet acoustic refinement
+- the repaired eval path uses an explicit frozen vocoder backend via `experiment=phasea_tts_repair_eval`
+- ASR remains a regression guard for the repaired TTS row, not a co-primary optimization target
+
+Promotion gates for the first repaired `tts_only` run:
+
+- `tts_asr_wer <= 0.6`
+- `tts_asr_cer <= 0.6`
+- improved `tts_stoi`, `tts_estoi`, and `tts_waveform_pesq` relative to `tts_mel`

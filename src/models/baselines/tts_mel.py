@@ -80,6 +80,7 @@ class TTSMelModel(nn.Module):
         speaker_id: torch.Tensor,
         ref_audio: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
+        mel: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         embedded = self.text_embedding(text_tokens)
         encoded, _ = self.text_encoder(embedded)

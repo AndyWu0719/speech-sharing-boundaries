@@ -34,6 +34,8 @@ from src.evaluation.asr_metrics import (
 )
 from src.evaluation.tts_metrics import (
     DEFAULT_TTS_ASR_BACKEND,
+    DEFAULT_TTS_MEL_BACKEND,
+    DEFAULT_TTS_WAVEFORM_BACKEND,
     compute_collapsed_output_rate,
     compute_duration_ratio_median,
     compute_finite_output_rate,
@@ -731,6 +733,8 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     compute_asr_beam_metrics = evaluate_asr and bool(cfg.experiment.get("compute_asr_beam_metrics", True))
     tts_metric_examples = max(0, int(cfg.experiment.get("tts_metric_examples", 0)))
     tts_save_artifacts = bool(cfg.experiment.get("tts_save_artifacts", True))
+    tts_mel_backend_name = str(cfg.data.tts.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
+    tts_waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
     ctc_loss = torch.nn.CTCLoss(blank=task.tokenizer.token_to_id["<pad>"], zero_infinity=True)
     asr_loader = task.build_asr_eval_dataloader() if evaluate_asr else None
     tts_loader = task.build_tts_eval_dataloader() if evaluate_tts else None
@@ -871,6 +875,8 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                 hop_length=int(cfg.data.tts.hop_length),
                 win_length=int(cfg.data.tts.win_length),
                 n_mels=int(cfg.data.tts.n_mels),
+                mel_backend_name=tts_mel_backend_name,
+                waveform_backend_name=tts_waveform_backend_name,
                 limit=artifact_limit,
             )
         metric_limit = None if tts_metric_examples <= 0 else tts_metric_examples
@@ -886,6 +892,8 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             hop_length=int(cfg.data.tts.hop_length),
             win_length=int(cfg.data.tts.win_length),
             n_mels=int(cfg.data.tts.n_mels),
+            mel_backend_name=tts_mel_backend_name,
+            waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
         )
         summary.update(

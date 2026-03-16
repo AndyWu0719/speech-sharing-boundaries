@@ -189,6 +189,7 @@ class DecoderBlockStack(nn.Module):
         target_states: torch.Tensor,
         memory_states: torch.Tensor,
         *,
+        target_attn_mask: torch.Tensor | None = None,
         target_padding_mask: torch.Tensor | None = None,
         memory_padding_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
@@ -197,6 +198,7 @@ class DecoderBlockStack(nn.Module):
             hidden = layer(
                 hidden,
                 memory_states,
+                tgt_mask=target_attn_mask,
                 tgt_key_padding_mask=target_padding_mask,
                 memory_key_padding_mask=memory_padding_mask,
             )

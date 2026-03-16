@@ -6,6 +6,7 @@ import torch.nn.functional as F
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from omegaconf import DictConfig, OmegaConf
+from torch import nn
 
 from src.data.collators import TTSCollator, TTSCollatorOutput, collate_tts_with_metadata
 from src.data.libritts import LibriTTSDataset
@@ -13,6 +14,8 @@ from src.data.tokenizer import GraphemeTokenizer
 from src.evaluation.asr_metrics import decode_references
 from src.evaluation.tts_metrics import (
     DEFAULT_TTS_ASR_BACKEND,
+    DEFAULT_TTS_MEL_BACKEND,
+    DEFAULT_TTS_WAVEFORM_BACKEND,
     compute_collapsed_output_rate,
     compute_duration_ratio_median,
     compute_finite_output_rate,
@@ -24,6 +27,7 @@ from src.evaluation.tts_metrics import (
     trim_generated_mels,
 )
 from src.models.baselines.tts_mel import TTSMelModel
+from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -87,6 +91,7 @@ class TTSTask:
             hop_length=int(self.cfg.data.hop_length),
             win_length=int(self.cfg.data.win_length),
             n_mels=int(self.cfg.data.n_mels),
+            mel_backend=str(self.cfg.data.get("mel_backend", DEFAULT_TTS_MEL_BACKEND)),
             reference_mode=str(self.cfg.data.get("reference_mode", "none")),
             exclude_manifest=exclude_manifest,
         )
@@ -114,16 +119,34 @@ class TTSTask:
             collate_fn=lambda items: collate_tts_with_metadata(items, self.tokenizer),
         )
 
-    def build_model(self) -> TTSMelModel:
-        return TTSMelModel(
-            vocab_size=self.tokenizer.vocab_size,
-            n_mels=int(self.cfg.model.n_mels),
-            hidden_dim=int(self.cfg.model.hidden_dim),
-            encoder_layers=int(self.cfg.model.encoder_layers),
-            num_speakers=int(self.cfg.model.num_speakers),
-            speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-            use_reference_encoder=bool(self.cfg.model.use_reference_encoder),
-        )
+    def build_model(self) -> nn.Module:
+        model_name = str(self.cfg.model.name)
+        if model_name == "tts_mel":
+            return TTSMelModel(
+                vocab_size=self.tokenizer.vocab_size,
+                n_mels=int(self.cfg.model.n_mels),
+                hidden_dim=int(self.cfg.model.hidden_dim),
+                encoder_layers=int(self.cfg.model.encoder_layers),
+                num_speakers=int(self.cfg.model.num_speakers),
+                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+                use_reference_encoder=bool(self.cfg.model.use_reference_encoder),
+            )
+        if model_name == "tts_speecht5_repair":
+            return TTSSpeechT5RepairModel(
+                vocab_size=self.tokenizer.vocab_size,
+                n_mels=int(self.cfg.model.n_mels),
+                d_model=int(self.cfg.model.d_model),
+                ffn_dim=int(self.cfg.model.ffn_dim),
+                num_heads=int(self.cfg.model.num_heads),
+                encoder_layers=int(self.cfg.model.encoder_layers),
+                decoder_layers=int(self.cfg.model.decoder_layers),
+                num_speakers=int(self.cfg.model.num_speakers),
+                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+                max_text_positions=int(self.cfg.model.max_text_positions),
+                max_speech_positions=int(self.cfg.model.max_speech_positions),
+                dropout=float(self.cfg.model.get("dropout", 0.1)),
+            )
+        raise ValueError(f"Unsupported TTS model: {model_name}")
 
     def _length_loss(self, output: dict[str, torch.Tensor], mel_lens: torch.Tensor) -> torch.Tensor:
         if "predicted_mel_lens_float" not in output:
@@ -138,7 +161,7 @@ class TTSTask:
 
     def _checkpoint_payload(
         self,
-        model: TTSMelModel,
+        model: nn.Module,
         optimizer: AdamW,
         completed_steps: int,
         last_loss: float,
@@ -155,7 +178,7 @@ class TTSTask:
 
     def _maybe_save_checkpoint(
         self,
-        model: TTSMelModel,
+        model: nn.Module,
         optimizer: AdamW,
         completed_steps: int,
         last_loss: float,
@@ -169,7 +192,7 @@ class TTSTask:
 
     def _maybe_load_checkpoint(
         self,
-        model: TTSMelModel,
+        model: nn.Module,
         optimizer: AdamW,
         device: torch.device,
     ) -> int:
@@ -220,6 +243,7 @@ class TTSTask:
                 speaker_id=batch.speaker_id,
                 ref_audio=batch.ref_audio,
                 ref_mel=batch.ref_mel,
+                mel=batch.mel,
             )
             mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
             length_loss = self._length_loss(output, batch.mel_lens)
@@ -250,7 +274,7 @@ class TTSTask:
 def load_tts_checkpoint(
     cfg: DictConfig,
     device: torch.device | None = None,
-) -> tuple[TTSTask, TTSMelModel, dict[str, object]]:
+) -> tuple[TTSTask, nn.Module, dict[str, object]]:
     checkpoint_path = resolve_tts_checkpoint_path(cfg)
     if checkpoint_path is None:
         raise ValueError("TTS evaluation requires experiment.checkpoint_path")
@@ -288,6 +312,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
     artifact_root = _resolve_artifact_root(cfg, checkpoint_path)
     artifact_limit = int(cfg.experiment.get("tts_artifact_examples", 4))
+    mel_backend_name = str(cfg.data.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
+    waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
 
     tts_mel_total = 0.0
     tts_batches = 0
@@ -309,6 +335,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
                 speaker_id=batch.speaker_id,
                 ref_audio=batch.ref_audio,
                 ref_mel=batch.ref_mel,
+                mel=batch.mel,
             )
             tts_mel_total += compute_mel_l1(teacher_output["mel"], batch.mel, batch.mel_lens)
 
@@ -340,6 +367,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         hop_length=int(cfg.data.hop_length),
         win_length=int(cfg.data.win_length),
         n_mels=int(cfg.data.n_mels),
+        mel_backend_name=mel_backend_name,
+        waveform_backend_name=waveform_backend_name,
         limit=artifact_limit,
     )
     generated_summary = summarize_generated_tts_outputs(
@@ -351,6 +380,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         hop_length=int(cfg.data.hop_length),
         win_length=int(cfg.data.win_length),
         n_mels=int(cfg.data.n_mels),
+        mel_backend_name=mel_backend_name,
+        waveform_backend_name=waveform_backend_name,
         asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
     )
 

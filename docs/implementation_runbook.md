@@ -11,17 +11,30 @@ conda activate unified-asr-tts
 
 Project experiments are expected to run in the dedicated conda env `unified-asr-tts` unless intentionally overridden. The Phase A orchestrator now defaults `CONDA_ENV_NAME=unified-asr-tts`.
 
+Hard requirements:
+
+- use conda env `unified-asr-tts` for official runs unless a debug override is explicit
+- use Hydra composition for all train / evaluate / probe entrypoints
+- use GPUs `2,3` by default for official runs
+- keep W&B enabled by default; use `logging.mode=disabled` only for debug or recovery reruns
+- preserve staged unified checkpoints at `40k`, `80k`, and `120k`; do not rely on `latest.pt` alone for exploratory continuations
+
 Required TTS evaluation dependencies in that env:
 
 - `scikit-image` for `tts_mel_ssim`
 - `pesq` for `tts_waveform_pesq`
 - `pystoi` for `tts_stoi` and `tts_estoi`
+- `torchaudio` prototype pipelines for the frozen `HIFIGAN_VOCODER_V3_LJSPEECH` bundle used by the repaired TTS eval path
+
+The first repaired-TTS eval that uses `tts_waveform_backend=hifigan_v3_ljspeech` will populate the torchaudio checkpoint cache if that vocoder bundle is not already present.
 
 ## Active Source Of Truth
 
 - [docs/plans/2026-03-12-espnet2-phasea-reset-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-12-espnet2-phasea-reset-design.md)
 - [docs/plans/2026-03-15-300m-canonical-sharing-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-15-300m-canonical-sharing-design.md)
 - [docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md)
+- [docs/phasea_u0_stage_summary.md](/data0/determined/users/andywu/workplace/docs/phasea_u0_stage_summary.md)
+- [docs/phasea_u0_tts_failure_analysis.md](/data0/determined/users/andywu/workplace/docs/phasea_u0_tts_failure_analysis.md)
 
 ## Active Phase A Leaves
 
@@ -30,6 +43,21 @@ Required TTS evaluation dependencies in that env:
 - Unified: `data=unified_phasea_clean100_holdout`, `model=unified_shared_trunk`, `trainer=phasea_unified`, `experiment=phasea_unified_shared_trunk`
 
 ASR-only and TTS-only remain required anchor baselines and should stay healthy before interpreting any unified comparison.
+
+## U1 TTS Repair Track
+
+The next milestone is TTS repair, not canonical Phase B comparison. The repair surface is a separate `tts_only` row:
+
+- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair`, `trainer=phasea_tts`, `experiment=phasea_tts_repair_u1`
+- eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair`, `experiment=phasea_tts_repair_eval`
+
+The U1 repair target stays in the practical small-model range, roughly `100M` to `180M` parameters. It uses a SpeechT5-inspired transformer text-to-mel path with stronger speaker conditioning, decoder-side acoustic modeling, and postnet refinement. ASR is a regression guard only in this milestone, not a co-primary optimization target.
+
+Promotion gates for the first repaired `tts_only` baseline:
+
+- `tts_asr_wer <= 0.6`
+- `tts_asr_cer <= 0.6`
+- improved `tts_stoi`, `tts_estoi`, and `tts_waveform_pesq` relative to the current `tts_mel` baseline
 
 ## Official Phase A Launcher
 
@@ -81,7 +109,7 @@ TTS evaluation keeps the existing mel-space and usability checks, and now separa
 - mel-space reconstruction: `tts_mel_l1`, `tts_mel_ssim`
 - waveform/usability: `tts_finite_output_rate`, `tts_non_silent_rate`, `tts_duration_ratio_median`, `tts_collapsed_output_rate`
 - intelligibility: `tts_asr_backend`, `tts_asr_wer`, `tts_asr_cer`
-- objective waveform metrics on 16 kHz Griffin-Lim reconstructions: `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, `tts_mcd`
+- objective waveform metrics: `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, `tts_mcd`
 
 The default intelligibility backend is the fixed torchaudio bundle `torchaudio_wav2vec2_asr_base_960h`. In local smoke tests, a debug backend override is used to avoid external model downloads; that is a test-only shortcut, not the default research backend.
 
@@ -89,9 +117,16 @@ Signal domains:
 
 - `tts_mel_l1` and `tts_mel_ssim` are computed on teacher-forced or generated log-mel targets
 - `tts_asr_wer` and `tts_asr_cer` are computed on ASR transcripts from synthesized evaluation audio
-- `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, and `tts_mcd` are computed on Griffin-Lim reconstructed waveforms; `tts_mcd` uses DTW-aligned MFCC sequences on those reconstructions
+- `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, and `tts_mcd` are computed on the selected synthesized waveform backend; `tts_mcd` uses DTW-aligned MFCC sequences on those waveforms
 
-Human MOS remains the gold-standard human evaluation and is not automated here. Until a frozen vocoder is introduced, waveform metrics in this repo should be interpreted as objective checks on Griffin-Lim reconstructions, not as direct human-perceptual replacements.
+Waveform backend policy:
+
+- the legacy/default eval surface still uses `experiment.tts_waveform_backend=griffin_lim`
+- the repaired TTS eval surface uses `experiment=phasea_tts_repair_eval`, which sets `tts_waveform_backend=hifigan_v3_ljspeech`
+- repaired TTS waveform metrics are computed on frozen-vocoder waveforms from that HiFi-GAN bundle
+- Griffin-Lim remains available as a fallback/debug path
+
+Human MOS remains the gold-standard human evaluation and is not automated here. Even with the frozen vocoder path, objective waveform metrics are still proxies, not direct human-perceptual replacements.
 
 Unified evaluation now has two explicit surfaces:
 
@@ -106,6 +141,12 @@ Fast comparison overrides:
 - `experiment.tts_save_artifacts=true|false`
 
 Fast comparison mode uses the deterministic beginning of the eval stream for any `tts_metric_examples` cap. Use it for checkpoint-to-checkpoint trend comparison, not as a replacement for the final full eval.
+
+Current interpretation rule:
+
+- Phase A/U0 ASR evidence is usable
+- Phase A/U0 TTS evidence is still below the intelligibility bar
+- do not start the canonical Phase B mechanism table until the TTS baseline is repaired
 
 ## Canonical Phase B Surface
 

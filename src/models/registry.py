@@ -11,6 +11,11 @@ class ModelSpec:
 MODEL_SPECS = {
     "asr_ctc": ModelSpec("asr_ctc", "asr_only", "Speech encoder + content stack + CTC head."),
     "tts_mel": ModelSpec("tts_mel", "tts_only", "Text-to-mel decoder scaffold."),
+    "tts_speecht5_repair": ModelSpec(
+        "tts_speecht5_repair",
+        "tts_only",
+        "U1 TTS repair baseline with SpeechT5-style transformer text-to-mel decoding.",
+    ),
     "unified_full_share": ModelSpec("unified_full_share", "unified", "Single shared latent/state."),
     "unified_full_share_300m": ModelSpec(
         "unified_full_share_300m",

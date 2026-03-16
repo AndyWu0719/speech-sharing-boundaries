@@ -12,6 +12,10 @@ from src.data.tokenizer import GraphemeTokenizer
 from src.evaluation.asr_metrics import compute_cer, compute_wer
 
 
+DEFAULT_TTS_MEL_BACKEND = "default"
+HIFIGAN_TTS_MEL_BACKEND = "hifigan_v3_ljspeech"
+DEFAULT_TTS_WAVEFORM_BACKEND = "griffin_lim"
+HIFIGAN_TTS_WAVEFORM_BACKEND = "hifigan_v3_ljspeech"
 DEFAULT_TTS_ASR_BACKEND = "torchaudio_wav2vec2_asr_base_960h"
 DEBUG_TTS_ASR_BACKEND = "debug_constant_blank_asr"
 _TEXT_NORMALIZER = GraphemeTokenizer()
@@ -138,6 +142,51 @@ def compute_average_mel_ssim(predicted_mels: list[torch.Tensor], reference_mels:
     return float(sum(scores) / len(scores))
 
 
+def _griffin_lim_inverse_mel_kwargs(
+    *,
+    mel_backend_name: str,
+    sample_rate_hz: int,
+    n_fft: int,
+    hop_length: int,
+    win_length: int,
+    n_mels: int,
+) -> dict[str, object]:
+    if mel_backend_name == DEFAULT_TTS_MEL_BACKEND:
+        return {
+            "f_min": 0.0,
+            "f_max": None,
+            "norm": None,
+            "mel_scale": "htk",
+        }
+    if mel_backend_name == HIFIGAN_TTS_MEL_BACKEND:
+        expected = {
+            "sample_rate_hz": 22_050,
+            "n_fft": 1024,
+            "hop_length": 256,
+            "win_length": 1024,
+            "n_mels": 80,
+        }
+        actual = {
+            "sample_rate_hz": sample_rate_hz,
+            "n_fft": n_fft,
+            "hop_length": hop_length,
+            "win_length": win_length,
+            "n_mels": n_mels,
+        }
+        if actual != expected:
+            raise ValueError(
+                "Mel backend 'hifigan_v3_ljspeech' requires "
+                f"{expected}, but received {actual}"
+            )
+        return {
+            "f_min": 0.0,
+            "f_max": 8000.0,
+            "norm": "slaney",
+            "mel_scale": "slaney",
+        }
+    raise ValueError(f"Unsupported TTS mel backend: {mel_backend_name}")
+
+
 def log_mel_to_waveform(
     log_mel: torch.Tensor,
     sample_rate_hz: int,
@@ -145,12 +194,43 @@ def log_mel_to_waveform(
     hop_length: int,
     win_length: int,
     n_mels: int,
+    mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
+    waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
 ) -> torch.Tensor:
+    if waveform_backend_name == HIFIGAN_TTS_WAVEFORM_BACKEND:
+        if mel_backend_name != HIFIGAN_TTS_MEL_BACKEND:
+            raise ValueError(
+                "Waveform backend 'hifigan_v3_ljspeech' requires mel backend 'hifigan_v3_ljspeech'"
+            )
+        vocoder = _load_hifigan_v3_ljspeech_vocoder()
+        mel = log_mel.transpose(0, 1).unsqueeze(0).detach().cpu()
+        waveform = vocoder(mel).detach().cpu()
+        if waveform.ndim == 3:
+            waveform = waveform.squeeze(0)
+        if waveform.ndim == 1:
+            waveform = waveform.unsqueeze(0)
+        return waveform
+
+    if waveform_backend_name != DEFAULT_TTS_WAVEFORM_BACKEND:
+        raise ValueError(f"Unsupported TTS waveform backend: {waveform_backend_name}")
+
+    inverse_kwargs = _griffin_lim_inverse_mel_kwargs(
+        mel_backend_name=mel_backend_name,
+        sample_rate_hz=sample_rate_hz,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        win_length=win_length,
+        n_mels=n_mels,
+    )
     mel = log_mel.transpose(0, 1).exp().clamp_min(1.0e-5).cpu()
     inverse_mel = torchaudio.transforms.InverseMelScale(
         n_stft=n_fft // 2 + 1,
         n_mels=n_mels,
         sample_rate=sample_rate_hz,
+        f_min=inverse_kwargs["f_min"],
+        f_max=inverse_kwargs["f_max"],
+        norm=inverse_kwargs["norm"],
+        mel_scale=inverse_kwargs["mel_scale"],
     )
     griffin_lim = torchaudio.transforms.GriffinLim(
         n_fft=n_fft,
@@ -170,6 +250,8 @@ def render_mels_to_waveforms(
     hop_length: int,
     win_length: int,
     n_mels: int,
+    mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
+    waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
 ) -> list[torch.Tensor]:
     return [
         log_mel_to_waveform(
@@ -179,6 +261,8 @@ def render_mels_to_waveforms(
             hop_length=hop_length,
             win_length=win_length,
             n_mels=n_mels,
+            mel_backend_name=mel_backend_name,
+            waveform_backend_name=waveform_backend_name,
         )
         for mel in trimmed_mels
     ]
@@ -214,6 +298,18 @@ def _load_torchaudio_wav2vec2_backend() -> tuple[torch.nn.Module, int, tuple[str
     bundle = torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H
     model = bundle.get_model().eval()
     return model, int(bundle.sample_rate), tuple(bundle.get_labels())
+
+
+@lru_cache(maxsize=1)
+def _load_hifigan_v3_ljspeech_vocoder() -> torch.nn.Module:
+    try:
+        from torchaudio.prototype import pipelines as prototype_pipelines
+    except ImportError as error:  # pragma: no cover - depends on torchaudio install
+        raise RuntimeError(
+            "TTS waveform backend 'hifigan_v3_ljspeech' requires torchaudio prototype pipelines in conda env "
+            "'unified-asr-tts'."
+        ) from error
+    return prototype_pipelines.HIFIGAN_VOCODER_V3_LJSPEECH.get_vocoder().eval()
 
 
 def transcribe_waveforms_with_asr_backend(
@@ -423,6 +519,8 @@ def summarize_generated_tts_outputs(
     hop_length: int,
     win_length: int,
     n_mels: int,
+    mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
+    waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
     asr_backend_name: str = DEFAULT_TTS_ASR_BACKEND,
 ) -> dict[str, object]:
     predicted_waveforms = render_mels_to_waveforms(
@@ -432,6 +530,8 @@ def summarize_generated_tts_outputs(
         hop_length=hop_length,
         win_length=win_length,
         n_mels=n_mels,
+        mel_backend_name=mel_backend_name,
+        waveform_backend_name=waveform_backend_name,
     )
     reference_waveforms = render_mels_to_waveforms(
         reference_mels,
@@ -440,6 +540,8 @@ def summarize_generated_tts_outputs(
         hop_length=hop_length,
         win_length=win_length,
         n_mels=n_mels,
+        mel_backend_name=mel_backend_name,
+        waveform_backend_name=waveform_backend_name,
     )
     hypotheses = transcribe_waveforms_with_asr_backend(
         predicted_waveforms,
@@ -448,6 +550,7 @@ def summarize_generated_tts_outputs(
     )
     summary = summarize_tts_intelligibility(references, hypotheses, backend_name=asr_backend_name)
     summary["tts_mel_ssim"] = compute_average_mel_ssim(predicted_mels, reference_mels)
+    summary["tts_waveform_backend"] = waveform_backend_name
     summary.update(
         compute_waveform_objective_metrics(
             predicted_waveforms=predicted_waveforms,
@@ -468,6 +571,8 @@ def save_tts_artifacts(
     win_length: int,
     n_mels: int,
     limit: int,
+    mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
+    waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
 ) -> int:
     artifact_root.mkdir(parents=True, exist_ok=True)
     manifest: list[dict[str, object]] = []
@@ -482,6 +587,8 @@ def save_tts_artifacts(
             hop_length=hop_length,
             win_length=win_length,
             n_mels=n_mels,
+            mel_backend_name=mel_backend_name,
+            waveform_backend_name=waveform_backend_name,
         )
         torchaudio.save(str(base_name.with_suffix(".wav")), waveform, sample_rate_hz)
         torch.save({"log_mel": mel}, base_name.with_suffix(".pt"))

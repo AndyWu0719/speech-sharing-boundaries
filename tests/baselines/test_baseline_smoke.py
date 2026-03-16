@@ -358,6 +358,86 @@ def test_tts_only_phasea_holdout_evaluation_uses_explicit_holdout_split(tmp_path
     assert {entry["utterance_id"] for entry in manifest} == {"42_15_000002"}
 
 
+def test_tts_only_repair_train_and_evaluate_smoke_run(tmp_path: Path) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_repair_eval.pt"
+    artifact_root = tmp_path / "tts_repair_artifacts"
+    tiny_model_overrides = [
+        "model.d_model=64",
+        "model.ffn_dim=256",
+        "model.num_heads=4",
+        "model.encoder_layers=2",
+        "model.decoder_layers=2",
+        "model.speaker_embedding_dim=32",
+        "model.num_speakers=64",
+        "model.max_text_positions=128",
+        "model.max_speech_positions=256",
+    ]
+
+    train_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.train",
+            "task=tts_only",
+            "data=libritts_repair",
+            "model=tts_speecht5_repair",
+            "experiment=phasea_tts_repair_u1",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            "data.batch_size=2",
+            "data.num_workers=0",
+            f"data.dataset_root={corpus_root}",
+            "data.split=train-clean-100",
+            f"experiment.checkpoint_path={checkpoint_path}",
+            *tiny_model_overrides,
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert train_result.returncode == 0, train_result.stderr
+
+    eval_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.evaluate",
+            "task=tts_only",
+            "data=libritts_repair",
+            "model=tts_speecht5_repair",
+            "experiment=phasea_tts_repair_eval",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            "data.batch_size=2",
+            "data.num_workers=0",
+            "experiment.tts_waveform_backend=griffin_lim",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+            f"data.dataset_root={corpus_root}",
+            "data.split=train-clean-100",
+            f"experiment.checkpoint_path={checkpoint_path}",
+            f"experiment.artifact_root={artifact_root}",
+            *tiny_model_overrides,
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert eval_result.returncode == 0, eval_result.stderr
+    assert "tts_waveform_backend: griffin_lim" in eval_result.stdout
+    assert "tts_asr_backend: debug_constant_blank_asr" in eval_result.stdout
+    assert "tts_waveform_pesq:" in eval_result.stdout
+    assert "tts_stoi:" in eval_result.stdout
+    assert "tts_estoi:" in eval_result.stdout
+    assert "tts_mcd:" in eval_result.stdout
+    assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
+
+
 def test_asr_only_evaluate_reports_heldout_decode_metrics_and_saves_samples(tmp_path: Path) -> None:
     corpus_root = _build_split_specific_librispeech(tmp_path / "librispeech")
     checkpoint_path = tmp_path / "asr_only_eval.pt"

@@ -7,6 +7,7 @@ from src.evaluation.tts_metrics import (
     compute_mel_l1,
     compute_mel_ssim,
     compute_waveform_objective_metrics,
+    render_mels_to_waveforms,
     summarize_tts_intelligibility,
 )
 
@@ -105,3 +106,30 @@ def test_waveform_objective_metrics_stay_finite_for_silent_prediction() -> None:
     )
 
     assert all(math.isfinite(float(summary[key])) for key in ("tts_waveform_pesq", "tts_stoi", "tts_estoi", "tts_mcd"))
+
+
+def test_render_mels_to_waveforms_supports_hifigan_backend(monkeypatch) -> None:
+    class FakeVocoder:
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            assert mel.shape == (1, 80, 6)
+            return torch.ones(1, 1, 512)
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_hifigan_v3_ljspeech_vocoder",
+        lambda: FakeVocoder(),
+        raising=False,
+    )
+
+    waveforms = render_mels_to_waveforms(
+        [torch.zeros(6, 80)],
+        sample_rate_hz=22_050,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="hifigan_v3_ljspeech",
+        waveform_backend_name="hifigan_v3_ljspeech",
+    )
+
+    assert len(waveforms) == 1
+    assert tuple(waveforms[0].shape) == (1, 512)

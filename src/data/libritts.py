@@ -7,6 +7,18 @@ import torchaudio
 from torch.utils.data import Dataset
 
 
+def _load_hifigan_v3_ljspeech_mel_transform():
+    try:
+        from torchaudio.prototype import pipelines as prototype_pipelines
+    except ImportError as error:  # pragma: no cover - depends on torchaudio install
+        raise RuntimeError(
+            "LibriTTS mel backend 'hifigan_v3_ljspeech' requires torchaudio prototype pipelines in conda env "
+            "'unified-asr-tts'."
+        ) from error
+
+    return prototype_pipelines.HIFIGAN_VOCODER_V3_LJSPEECH.get_mel_transform()
+
+
 @dataclass(frozen=True)
 class LibriTTSItem:
     utterance_id: str
@@ -28,6 +40,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         hop_length: int = 256,
         win_length: int = 1024,
         n_mels: int = 80,
+        mel_backend: str = "default",
         reference_mode: str = "none",
         max_speakers: int | None = None,
         exclude_manifest: str | Path | None = None,
@@ -36,17 +49,42 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.split = split
         self.splits = self._normalize_splits(split)
         self.sample_rate_hz = sample_rate_hz
+        self.mel_backend = mel_backend
         self.reference_mode = reference_mode
         self.max_speakers = max_speakers
         self.exclude_utterance_ids = self._load_excluded_utterance_ids(exclude_manifest)
         self._chapter_manifest_cache: dict[Path, dict[str, str]] = {}
-        self.mel_transform = torchaudio.transforms.MelSpectrogram(
-            sample_rate=sample_rate_hz,
-            n_fft=n_fft,
-            hop_length=hop_length,
-            win_length=win_length,
-            n_mels=n_mels,
-        )
+        if mel_backend == "default":
+            self.mel_transform = torchaudio.transforms.MelSpectrogram(
+                sample_rate=sample_rate_hz,
+                n_fft=n_fft,
+                hop_length=hop_length,
+                win_length=win_length,
+                n_mels=n_mels,
+            )
+        elif mel_backend == "hifigan_v3_ljspeech":
+            expected = {
+                "sample_rate_hz": 22_050,
+                "n_fft": 1024,
+                "hop_length": 256,
+                "win_length": 1024,
+                "n_mels": 80,
+            }
+            actual = {
+                "sample_rate_hz": sample_rate_hz,
+                "n_fft": n_fft,
+                "hop_length": hop_length,
+                "win_length": win_length,
+                "n_mels": n_mels,
+            }
+            if actual != expected:
+                raise ValueError(
+                    "LibriTTSDataset mel backend 'hifigan_v3_ljspeech' requires "
+                    f"{expected}, but received {actual}"
+                )
+            self.mel_transform = _load_hifigan_v3_ljspeech_mel_transform()
+        else:
+            raise ValueError(f"Unsupported LibriTTS mel backend: {mel_backend}")
         self.items = self._scan_items()
         if self.max_speakers is not None:
             if self.max_speakers <= 0:
@@ -145,7 +183,10 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         if sample_rate_hz != self.sample_rate_hz:
             audio = torchaudio.functional.resample(audio, sample_rate_hz, self.sample_rate_hz)
 
-        mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
+        if self.mel_backend == "hifigan_v3_ljspeech":
+            mel = self.mel_transform(audio.unsqueeze(0)).squeeze(0).transpose(0, 1)
+        else:
+            mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
         ref_audio: torch.Tensor | None = None
         ref_mel: torch.Tensor | None = None
         if self.reference_mode == "audio":

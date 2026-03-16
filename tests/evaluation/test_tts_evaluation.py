@@ -82,3 +82,70 @@ def test_run_tts_evaluation_emits_intelligibility_and_quality_metrics(monkeypatc
     assert summary["tts_artifact_count"] >= 1
     assert Path(str(summary["tts_artifact_root"])).exists()
     assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
+
+
+def test_run_tts_repair_evaluation_uses_hifigan_waveform_backend(monkeypatch, tmp_path: Path) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_repair_eval.pt"
+    artifact_root = tmp_path / "tts_repair_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair",
+        "model=tts_speecht5_repair",
+        "experiment=phasea_tts_repair_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=2",
+        "data.num_workers=0",
+        "model.d_model=64",
+        "model.ffn_dim=256",
+        "model.num_heads=4",
+        "model.encoder_layers=2",
+        "model.decoder_layers=2",
+        "model.speaker_embedding_dim=32",
+        "model.num_speakers=64",
+        "model.max_text_positions=128",
+        "model.max_speech_positions=256",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    class FakeVocoder:
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            return torch.ones(mel.shape[0], 1, max(256, mel.shape[-1] * 8))
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_hifigan_v3_ljspeech_vocoder",
+        lambda: FakeVocoder(),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
+        lambda waveforms, sample_rate_hz, backend_name: ["shared content", "private acoustic"],
+    )
+
+    summary = run_tts_evaluation(cfg)
+
+    assert summary["status"] == "completed"
+    assert summary["tts_waveform_backend"] == "hifigan_v3_ljspeech"
+    assert summary["tts_asr_backend"] == "torchaudio_wav2vec2_asr_base_960h"
+    assert "tts_waveform_pesq" in summary
+    assert "tts_stoi" in summary
+    assert "tts_estoi" in summary
+    assert "tts_mcd" in summary
