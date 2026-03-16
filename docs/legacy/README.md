@@ -1,4 +1,4 @@
-# Exploratory Archive
+# Legacy Archive
 
 This directory holds superseded planning, paper-facing drafts, and proxy-first experiment notes.
 

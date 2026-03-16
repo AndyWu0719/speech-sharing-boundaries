@@ -6,6 +6,9 @@ dependencies:
   - python=3.11
   - pytorch>=2.4
   - torchaudio>=2.4
+  - scikit-image
   - pip
   - pip:
       - -e .[dev]
+      - pesq
+      - pystoi

@@ -2,7 +2,7 @@
 
 ## Active Platform Design
 
-The repository keeps the existing Hydra and entrypoint scaffold, but the active mainline is now recipe-first and usable-regime-first.
+The repository keeps the existing Hydra and entrypoint scaffold, but the active mainline is now baseline-first, recipe-first, and usable-regime-first.
 
 Hydra groups remain:
 
@@ -17,11 +17,58 @@ Hydra groups remain:
 ## Active Phase A Design Choices
 
 - stronger default baseline model sizes in the `10M` to `25M` class
-- explicit Phase A trainer leaves for ASR, TTS, and unified shared-trunk
+- explicit Phase A trainer leaves for ASR, TTS, and unified U0
 - explicit Phase A experiment leaves with fixed readout steps
 - ASR support for separate train and eval roots
 - checkpoint resume support for `asr_only`, `tts_only`, and `unified_shared_trunk`
 - held-out artifact saving by default
+
+## Unified Mainline Contract
+
+- `asr_only` and `tts_only` are anchor rows for recipe validation and runtime-protected baseline surfaces
+- legacy `unified_shared_trunk` is the current U0 engineering baseline because it is the simplest active unified row with both ASR and TTS paths wired
+- the mainline claim is not evaluated until one unified row is usable on both tasks
+- after U0 is usable, the comparison surface is the canonical three-row family: `unified_full_share`, `unified_shared_trunk`, and `unified_factorized_content_only`
+
+## Surface Split
+
+- Phase A active engineering surface:
+  - `task=asr_only`, `model=asr_ctc`
+  - `task=tts_only`, `model=tts_mel`
+  - legacy `task=unified_shared_trunk`, `model=unified_shared_trunk`
+  - legacy `task=unified_factorized`, `model=unified_factorized` for compatibility and exploratory reference
+- Phase B canonical comparison family:
+  - `task=unified_full_share`, `model=unified_full_share_300m`
+  - `task=unified_shared_trunk`, `model=unified_shared_trunk_300m`
+  - `task=unified_factorized_content_only`, `model=unified_factorized_content_only_300m`
+- all three canonical task/model pairs are now protected by runtime/preflight contract tests and CLI train smoke coverage
+- `unified_factorized_content_only` is the canonical hypothesis row
+- legacy `unified_factorized` is not the canonical hypothesis row and remains outside the main mechanism table
+
+## Phase B Canonical Family
+
+- the first controlled mechanism study uses one SpeechT5-like continuous encoder-decoder family rather than multiple unrelated published architectures
+- the family target is roughly `300M` parameters excluding the frozen vocoder
+- the three mechanism rows are:
+  - `task=unified_full_share`, `model=unified_full_share_300m`
+  - `task=unified_shared_trunk`, `model=unified_shared_trunk_300m`
+  - `task=unified_factorized_content_only`, `model=unified_factorized_content_only_300m`
+- `unified_factorized_content_only` means:
+  - shared `z_c` for content
+  - private `z_a` for acoustics
+  - shared blocks operate only on `z_c`
+  - `z_a` is injected only on the TTS acoustic path
+- the older exploratory `unified_factorized` row is not the same experimental unit because it bundles GRL and auxiliary disentanglement losses into the structure and remains a compatibility surface only
+
+## Phase B Ablation Contract
+
+- keep `data`, `trainer`, `runtime`, logging, and readout cadence fixed across all unified rows
+- keep multitask sampling policy fixed across all unified rows
+- match `hidden_dim`, `encoder_layers`, `num_speakers`, and speaker-conditioning width as closely as architecture permits
+- match total parameter count and activated private capacity as closely as architecture permits
+- vary only the sharing boundary and the minimum structure-specific arguments required by that boundary
+- do not mix in `grl_scale`, injection-position, or staged-training sweeps during the first sharing-structure comparison
+- if capacity is not matched, the run counts as recipe exploration rather than evidence about the sharing boundary
 
 ## Runtime
 
@@ -35,7 +82,8 @@ Hydra groups remain:
 - `src.evaluate` is the held-out readout path for ASR and TTS
 - `phasea_eval` is the common held-out eval leaf
 - probes remain available, but they are not the promotion gate in Phase A
+- the first promotion gate is a usable unified checkpoint family, not probe separation
 
 ## Archive Boundary
 
-Factorized and stronger-validation code paths remain in the repo for later reproducibility, but they are no longer part of the active launch surface or active docs.
+Factorized and stronger-validation code paths remain in the repo for later reproducibility, but they are no longer the main comparison surface for the current research question. The legacy small unified leaves remain available for compatibility and exploratory reference. Capacity-matched sharing claims should be made against the canonical `300M` family, not against the older toy-scale rows.

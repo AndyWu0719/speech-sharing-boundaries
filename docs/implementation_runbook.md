@@ -9,9 +9,19 @@ conda env create -f environment.yml
 conda activate unified-asr-tts
 ```
 
+Project experiments are expected to run in the dedicated conda env `unified-asr-tts` unless intentionally overridden. The Phase A orchestrator now defaults `CONDA_ENV_NAME=unified-asr-tts`.
+
+Required TTS evaluation dependencies in that env:
+
+- `scikit-image` for `tts_mel_ssim`
+- `pesq` for `tts_waveform_pesq`
+- `pystoi` for `tts_stoi` and `tts_estoi`
+
 ## Active Source Of Truth
 
 - [docs/plans/2026-03-12-espnet2-phasea-reset-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-12-espnet2-phasea-reset-design.md)
+- [docs/plans/2026-03-15-300m-canonical-sharing-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-15-300m-canonical-sharing-design.md)
+- [docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md)
 
 ## Active Phase A Leaves
 
@@ -19,20 +29,86 @@ conda activate unified-asr-tts
 - TTS: `data=libritts_phasea_clean100_holdout`, `model=tts_mel`, `trainer=phasea_tts`, `experiment=phasea_tts_baseline`
 - Unified: `data=unified_phasea_clean100_holdout`, `model=unified_shared_trunk`, `trainer=phasea_unified`, `experiment=phasea_unified_shared_trunk`
 
-## Active Batch Launcher
+ASR-only and TTS-only remain required anchor baselines and should stay healthy before interpreting any unified comparison.
+
+## Official Phase A Launcher
 
 ```bash
 ASR_TRAIN_ROOT=/data0/determined/users/andywu/data/raw/LibriSpeech/train \
 ASR_EVAL_ROOT=/data0/determined/users/andywu/data/raw/LibriSpeech/dev \
 TTS_ROOT=/data0/determined/users/andywu/data/raw/LibriTTS_R/train \
-scripts/run_phasea_u0_reset.sh
+scripts/launch_phasea_u0_orchestrator.sh
 ```
 
-This launcher runs:
+Default `PHASEA_U0_MODE=serial` remains the official Phase A workflow. It launches the anchor baselines concurrently, waits for both anchor stages and their evals to finish cleanly, then launches unified:
 
-- `asr_only` to `80000` steps, then held-out eval
-- `tts_only` to `100000` steps, then held-out eval
+- `asr_only` on GPU 2 to `80000` steps, then held-out eval
+- `tts_only` on GPU 3 to `100000` steps, then held-out eval
 - `unified_shared_trunk` with readouts at `40000`, `80000`, `120000`
+
+Optional gate mode keeps the same concurrent-anchor shape, but bounds the anchor stages before handing off to unified:
+
+```bash
+PHASEA_U0_MODE=gate \
+ASR_GATE_STEPS=20000 \
+TTS_GATE_STEPS=30000 \
+PHASEA_U0_GATE_SKIP_ANCHOR_EVAL=1 \
+ASR_TRAIN_ROOT=/data0/determined/users/andywu/data/raw/LibriSpeech/train \
+ASR_EVAL_ROOT=/data0/determined/users/andywu/data/raw/LibriSpeech/dev \
+TTS_ROOT=/data0/determined/users/andywu/data/raw/LibriTTS_R/train \
+scripts/launch_phasea_u0_orchestrator.sh
+```
+
+Launcher interface:
+
+- `PHASEA_U0_MODE=serial|gate`
+- `ASR_GATE_STEPS`
+- `TTS_GATE_STEPS`
+- `PHASEA_U0_GATE_SKIP_ANCHOR_EVAL`
+
+Gate mode still launches ASR on GPU 2 and TTS on GPU 3 concurrently. It uses bounded `trainer.max_steps` overrides for the anchor stages, then starts `unified_shared_trunk` only after both anchor stages finish. If `PHASEA_U0_GATE_SKIP_ANCHOR_EVAL=0`, the bounded anchor evals still run before unified.
+
+If an isolated worktree needs an explicit holdout manifest path, set `TTS_HOLDOUT_MANIFEST=/abs/path/to/libritts_train_clean_100_phasea_holdout.tsv`; the launcher forwards it to both the TTS-only and unified Phase A leaves.
+
+`scripts/run_phasea_u0_reset.sh` remains the broader reset/ablation batch launcher. Use `launch_phasea_u0_orchestrator.sh` when you want the official Phase A workflow or the bounded gate-mode handoff path.
+
+## Evaluation Notes
+
+`src.evaluate` and `src.probe` now treat W&B as best-effort at the end of the run. If local metrics, summaries, and artifacts are already materialized, a late W&B online init/update/finish failure should warn and fall back rather than marking the whole eval/probe run as failed.
+
+TTS evaluation keeps the existing mel-space and usability checks, and now separates the readout into:
+
+- mel-space reconstruction: `tts_mel_l1`, `tts_mel_ssim`
+- waveform/usability: `tts_finite_output_rate`, `tts_non_silent_rate`, `tts_duration_ratio_median`, `tts_collapsed_output_rate`
+- intelligibility: `tts_asr_backend`, `tts_asr_wer`, `tts_asr_cer`
+- objective waveform metrics on 16 kHz Griffin-Lim reconstructions: `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, `tts_mcd`
+
+The default intelligibility backend is the fixed torchaudio bundle `torchaudio_wav2vec2_asr_base_960h`. In local smoke tests, a debug backend override is used to avoid external model downloads; that is a test-only shortcut, not the default research backend.
+
+Signal domains:
+
+- `tts_mel_l1` and `tts_mel_ssim` are computed on teacher-forced or generated log-mel targets
+- `tts_asr_wer` and `tts_asr_cer` are computed on ASR transcripts from synthesized evaluation audio
+- `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, and `tts_mcd` are computed on Griffin-Lim reconstructed waveforms; `tts_mcd` uses DTW-aligned MFCC sequences on those reconstructions
+
+Human MOS remains the gold-standard human evaluation and is not automated here. Until a frozen vocoder is introduced, waveform metrics in this repo should be interpreted as objective checks on Griffin-Lim reconstructions, not as direct human-perceptual replacements.
+
+## Canonical Phase B Surface
+
+The canonical comparison family is implemented in code and Hydra config:
+
+- `task=unified_full_share`, `data=unified_librispeech_libritts`, `model=unified_full_share_300m`, `experiment=unified_canonical_ablation`
+- `task=unified_shared_trunk`, `data=unified_librispeech_libritts`, `model=unified_shared_trunk_300m`, `experiment=unified_canonical_ablation`
+- `task=unified_factorized_content_only`, `data=unified_librispeech_libritts`, `model=unified_factorized_content_only_300m`, `experiment=unified_canonical_ablation`
+
+`unified_factorized_content_only` is the canonical hypothesis row. Legacy `unified_factorized` remains available only for compatibility, reproducibility, and exploratory reference; it is not the canonical hypothesis row.
+
+Use these source-of-truth references when working on the canonical family:
+
+- `docs/plans/2026-03-15-300m-canonical-sharing-design.md`
+- `docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md`
+
+Runtime/preflight contract and CLI train smoke coverage now exist for all three canonical launch pairs above. They are comparison surfaces, not replacements for the Phase A default launcher.
 
 ## Smoke Verification
 

@@ -3,19 +3,34 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ModelSpec:
-    task_name: str
+    name: str
     family: str
     description: str
 
 
-TASK_MODEL_SPECS = {
-    "asr_only": ModelSpec("asr_only", "asr_only", "Speech encoder + content stack + CTC head."),
-    "tts_only": ModelSpec("tts_only", "tts_only", "Text-to-mel decoder scaffold."),
+MODEL_SPECS = {
+    "asr_ctc": ModelSpec("asr_ctc", "asr_only", "Speech encoder + content stack + CTC head."),
+    "tts_mel": ModelSpec("tts_mel", "tts_only", "Text-to-mel decoder scaffold."),
     "unified_full_share": ModelSpec("unified_full_share", "unified", "Single shared latent/state."),
+    "unified_full_share_300m": ModelSpec(
+        "unified_full_share_300m",
+        "unified",
+        "Canonical 300M full-share SpeechT5-style row.",
+    ),
     "unified_shared_trunk": ModelSpec("unified_shared_trunk", "unified", "Shared middle trunk with task-specific endpoints."),
+    "unified_shared_trunk_300m": ModelSpec(
+        "unified_shared_trunk_300m",
+        "unified",
+        "Canonical 300M shared-trunk SpeechT5-style row.",
+    ),
     "unified_factorized": ModelSpec("unified_factorized", "unified", "Factorized content/acoustic sharing."),
+    "unified_factorized_content_only_300m": ModelSpec(
+        "unified_factorized_content_only_300m",
+        "unified",
+        "Canonical 300M structural factorization row without auxiliary disentanglement losses.",
+    ),
 }
 
 
-def get_model_spec(task_name: str) -> ModelSpec:
-    return TASK_MODEL_SPECS[task_name]
+def get_model_spec(model_name: str) -> ModelSpec:
+    return MODEL_SPECS[model_name]

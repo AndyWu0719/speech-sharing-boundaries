@@ -13,10 +13,10 @@
 
 ## Phase B
 
-- Reopen `unified_factorized` and optional `unified_full_share`
+- Reopen `unified_factorized_content_only` and `unified_full_share`
 - Reopen `grl_scale`, injection position, and staged/ramped schedules only after Phase A success
 
 ## Archive Policy
 
-- Historical proxy-first and stronger-validation material now lives under `docs/exploratory/`, `scripts/exploratory/`, and `outputs/exploratory/`
+- Historical proxy-first and stronger-validation material now lives under `docs/legacy/`, `scripts/legacy/`, and `outputs/legacy/`
 - Those materials are preserved for reproducibility, not active planning

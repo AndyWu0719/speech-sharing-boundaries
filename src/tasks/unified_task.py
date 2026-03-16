@@ -33,15 +33,21 @@ from src.evaluation.asr_metrics import (
     save_decode_samples,
 )
 from src.evaluation.tts_metrics import (
+    DEFAULT_TTS_ASR_BACKEND,
     compute_collapsed_output_rate,
     compute_duration_ratio_median,
     compute_finite_output_rate,
     compute_mel_l1,
     compute_non_silent_rate,
     save_tts_artifacts,
+    summarize_generated_tts_outputs,
+    trim_reference_mels,
     trim_generated_mels,
 )
 from src.losses.factorization import compute_factorization_losses
+from src.models.unified.canonical_factorized_content_only import CanonicalFactorizedContentOnlyModel
+from src.models.unified.canonical_full_share import CanonicalFullShareModel
+from src.models.unified.canonical_shared_trunk import CanonicalSharedTrunkModel
 from src.models.unified.factorized_share import FactorizedShareModel
 from src.models.unified.full_share import FullShareModel
 from src.models.unified.shared_trunk import SharedTrunkModel
@@ -91,6 +97,35 @@ def _to_plain_value(value: object) -> object:
 
 def _secondary_worker() -> bool:
     return int(os.environ.get("WORLD_SIZE", "1")) > 1 and int(os.environ.get("LOCAL_RANK", "0")) != 0
+
+
+def _canonical_metadata_summary(model: torch.nn.Module) -> dict[str, object]:
+    metadata = getattr(model, "metadata", None)
+    if metadata is None:
+        return {}
+    row_name = getattr(metadata, "row_name", None)
+    sharing_regime = getattr(metadata, "sharing_regime", None)
+    total_parameter_count = getattr(metadata, "total_parameter_count", None)
+    shared_parameter_count = getattr(metadata, "shared_parameter_count", None)
+    private_parameter_count = getattr(metadata, "private_parameter_count", None)
+    has_acoustic_latent = getattr(metadata, "has_acoustic_latent", None)
+    if None in (
+        row_name,
+        sharing_regime,
+        total_parameter_count,
+        shared_parameter_count,
+        private_parameter_count,
+        has_acoustic_latent,
+    ):
+        return {}
+    return {
+        "canonical_row_name": str(row_name),
+        "canonical_sharing_regime": str(sharing_regime),
+        "canonical_total_parameter_count": int(total_parameter_count),
+        "canonical_shared_parameter_count": int(shared_parameter_count),
+        "canonical_private_parameter_count": int(private_parameter_count),
+        "canonical_has_za": bool(has_acoustic_latent),
+    }
 
 
 def set_random_seed(seed: int, rank_offset: int = 0) -> int:
@@ -335,31 +370,86 @@ class UnifiedTask:
         if int(self.cfg.data.asr.n_mels) != int(self.cfg.data.tts.n_mels):
             raise ValueError("Unified models require matching ASR and TTS mel dimensions")
 
-        common_kwargs = {
+        base_common_kwargs = {
             "vocab_size": self.tokenizer.vocab_size,
             "sample_rate_hz": int(self.cfg.data.asr.sample_rate_hz),
             "n_fft": int(self.cfg.data.asr.n_fft),
             "hop_length": int(self.cfg.data.asr.hop_length),
             "win_length": int(self.cfg.data.asr.win_length),
             "n_mels": int(self.cfg.data.tts.n_mels),
-            "hidden_dim": int(self.cfg.model.hidden_dim),
-            "encoder_layers": int(self.cfg.model.encoder_layers),
-            "num_speakers": int(self.cfg.model.num_speakers),
-            "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-            "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
         }
 
         model_name = str(self.cfg.model.name)
         if model_name == "unified_full_share":
-            return FullShareModel(**common_kwargs)
+            legacy_common_kwargs = base_common_kwargs | {
+                "hidden_dim": int(self.cfg.model.hidden_dim),
+                "encoder_layers": int(self.cfg.model.encoder_layers),
+                "num_speakers": int(self.cfg.model.num_speakers),
+                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
+                "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
+            }
+            return FullShareModel(**legacy_common_kwargs)
+        if model_name == "unified_full_share_300m":
+            canonical_common_kwargs = base_common_kwargs | {
+                "d_model": int(self.cfg.model.d_model),
+                "ffn_dim": int(self.cfg.model.ffn_dim),
+                "num_heads": int(self.cfg.model.num_heads),
+                "encoder_layers": int(self.cfg.model.encoder_layers),
+                "decoder_layers": int(self.cfg.model.decoder_layers),
+                "num_speakers": int(self.cfg.model.num_speakers),
+                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
+                "max_text_positions": int(self.cfg.model.max_text_positions),
+                "max_speech_positions": int(self.cfg.model.max_speech_positions),
+            }
+            return CanonicalFullShareModel(**canonical_common_kwargs)
         if model_name == "unified_shared_trunk":
-            return SharedTrunkModel(**common_kwargs)
+            legacy_common_kwargs = base_common_kwargs | {
+                "hidden_dim": int(self.cfg.model.hidden_dim),
+                "encoder_layers": int(self.cfg.model.encoder_layers),
+                "num_speakers": int(self.cfg.model.num_speakers),
+                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
+                "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
+            }
+            return SharedTrunkModel(**legacy_common_kwargs)
+        if model_name == "unified_shared_trunk_300m":
+            canonical_common_kwargs = base_common_kwargs | {
+                "d_model": int(self.cfg.model.d_model),
+                "ffn_dim": int(self.cfg.model.ffn_dim),
+                "num_heads": int(self.cfg.model.num_heads),
+                "encoder_layers": int(self.cfg.model.encoder_layers),
+                "decoder_layers": int(self.cfg.model.decoder_layers),
+                "num_speakers": int(self.cfg.model.num_speakers),
+                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
+                "max_text_positions": int(self.cfg.model.max_text_positions),
+                "max_speech_positions": int(self.cfg.model.max_speech_positions),
+            }
+            return CanonicalSharedTrunkModel(**canonical_common_kwargs)
         if model_name == "unified_factorized":
+            legacy_common_kwargs = base_common_kwargs | {
+                "hidden_dim": int(self.cfg.model.hidden_dim),
+                "encoder_layers": int(self.cfg.model.encoder_layers),
+                "num_speakers": int(self.cfg.model.num_speakers),
+                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
+                "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
+            }
             return FactorizedShareModel(
-                **common_kwargs,
+                **legacy_common_kwargs,
                 acoustic_dim=int(self.cfg.model.acoustic_dim),
                 grl_scale=float(self.cfg.model.grl_scale),
             )
+        if model_name == "unified_factorized_content_only_300m":
+            canonical_common_kwargs = base_common_kwargs | {
+                "d_model": int(self.cfg.model.d_model),
+                "ffn_dim": int(self.cfg.model.ffn_dim),
+                "num_heads": int(self.cfg.model.num_heads),
+                "encoder_layers": int(self.cfg.model.encoder_layers),
+                "decoder_layers": int(self.cfg.model.decoder_layers),
+                "num_speakers": int(self.cfg.model.num_speakers),
+                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
+                "max_text_positions": int(self.cfg.model.max_text_positions),
+                "max_speech_positions": int(self.cfg.model.max_speech_positions),
+            }
+            return CanonicalFactorizedContentOnlyModel(**canonical_common_kwargs)
         raise KeyError(f"Unsupported unified model: {model_name}")
 
     def _flatten_targets(self, text_tokens: torch.Tensor, text_lens: torch.Tensor) -> torch.Tensor:
@@ -498,13 +588,14 @@ class UnifiedTask:
             dist.barrier()
         return checkpoint_path
 
-    def run_train(self, max_steps: int) -> dict[str, float | str]:
+    def run_train(self, max_steps: int) -> dict[str, object]:
         context = _setup_training_context(self.cfg)
         completed_steps = 0
         checkpoint_path: Path | None = None
 
         try:
             model = self.build_model().to(context.device)
+            canonical_metadata = _canonical_metadata_summary(model)
             optimizer = AdamW(
                 model.parameters(),
                 lr=float(self.cfg.trainer.get("learning_rate", 1.0e-3)),
@@ -581,7 +672,7 @@ class UnifiedTask:
                 completed_steps=completed_steps,
                 last_loss=last_loss,
             )
-            return {
+            summary: dict[str, object] = {
                 "status": "completed",
                 "completed_steps": float(completed_steps),
                 "last_loss": last_loss,
@@ -590,6 +681,8 @@ class UnifiedTask:
                 "checkpoint_saved": float(checkpoint_path is not None),
                 "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
             }
+            summary.update(canonical_metadata)
+            return summary
         finally:
             _teardown_training_context(context)
 
@@ -612,7 +705,7 @@ def load_unified_checkpoint(cfg: DictConfig, device: torch.device | None = None)
     return task, model, checkpoint
 
 
-def run_unified_evaluation(cfg: DictConfig) -> dict[str, float | str]:
+def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     checkpoint_path = resolve_unified_checkpoint_path(cfg)
     if checkpoint_path is None:
         raise ValueError("Unified evaluation requires experiment.checkpoint_path")
@@ -621,6 +714,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, float | str]:
 
     device = _resolve_device()
     task, model, checkpoint = load_unified_checkpoint(cfg, device=device)
+    canonical_metadata = _canonical_metadata_summary(model)
     model.eval()
     ctc_loss = torch.nn.CTCLoss(blank=task.tokenizer.token_to_id["<pad>"], zero_infinity=True)
     asr_loader = task.build_asr_eval_dataloader()
@@ -633,9 +727,11 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     asr_batches = 0
     tts_batches = 0
     tts_trimmed_mels: list[torch.Tensor] = []
+    tts_reference_mels: list[torch.Tensor] = []
     tts_utterance_ids: list[str] = []
     tts_predicted_lens: list[torch.Tensor] = []
     tts_reference_lens: list[torch.Tensor] = []
+    tts_references: list[str] = []
     blank_argmax_total = 0.0
     blank_mass_total = 0.0
     total_frames = 0
@@ -683,7 +779,9 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, float | str]:
                 }
             generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
             tts_trimmed_mels.extend(trim_generated_mels(generated_output["mel"], generated_lens))
+            tts_reference_mels.extend(trim_reference_mels(moved_batch.mel, moved_batch.mel_lens.detach().cpu()))
             tts_utterance_ids.extend(metadata.utterance_id)
+            tts_references.extend(decode_references(task.tokenizer, moved_batch.text_tokens, moved_batch.text_lens))
             tts_predicted_lens.append(generated_lens)
             tts_reference_lens.append(moved_batch.mel_lens.detach().cpu())
             tts_batches += 1
@@ -720,8 +818,19 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         n_mels=int(cfg.data.tts.n_mels),
         limit=artifact_limit,
     )
+    generated_tts_summary = summarize_generated_tts_outputs(
+        predicted_mels=tts_trimmed_mels,
+        reference_mels=tts_reference_mels,
+        references=tts_references,
+        sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
+        n_fft=int(cfg.data.tts.n_fft),
+        hop_length=int(cfg.data.tts.hop_length),
+        win_length=int(cfg.data.tts.win_length),
+        n_mels=int(cfg.data.tts.n_mels),
+        asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+    )
 
-    return {
+    summary: dict[str, object] = {
         "status": "completed",
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
@@ -748,9 +857,12 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         "tts_artifact_count": float(artifact_count),
         "tts_artifact_root": str(resolved_artifact_root),
     }
+    summary.update(generated_tts_summary)
+    summary.update(canonical_metadata)
+    return summary
 
 
-def run_unified_probe(cfg: DictConfig) -> dict[str, float | str]:
+def run_unified_probe(cfg: DictConfig) -> dict[str, object]:
     checkpoint_path = resolve_unified_checkpoint_path(cfg)
     if checkpoint_path is None:
         raise ValueError("Unified probing requires experiment.checkpoint_path")
@@ -759,6 +871,7 @@ def run_unified_probe(cfg: DictConfig) -> dict[str, float | str]:
 
     device = _resolve_device()
     task, model, checkpoint = load_unified_checkpoint(cfg, device=device)
+    canonical_metadata = _canonical_metadata_summary(model)
     model.eval()
     asr_loader, _ = task.build_asr_dataloader(shuffle=False)
     max_probe_batches = int(cfg.experiment.get("probe_batches", 1))
@@ -778,6 +891,9 @@ def run_unified_probe(cfg: DictConfig) -> dict[str, float | str]:
             elif "z_shared" in output:
                 primary_features.append(output["z_shared"].mean(dim=1).detach().cpu())
                 primary_latent_name = "z_shared"
+            elif "encoder_states" in output:
+                primary_features.append(output["encoder_states"].mean(dim=1).detach().cpu())
+                primary_latent_name = "encoder_states"
             else:
                 raise ValueError(f"Unified probe path could not find shared features in model output keys: {sorted(output)}")
             if "z_a" in output:
@@ -814,4 +930,5 @@ def run_unified_probe(cfg: DictConfig) -> dict[str, float | str]:
             }
         )
 
+    summary.update(canonical_metadata)
     return summary

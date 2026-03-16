@@ -1,4 +1,4 @@
-# Exploratory Launchers
+# Legacy Launchers
 
 These launchers are archived from superseded factorized-first and stronger-validation workflows.
 

@@ -7,12 +7,12 @@ from src.tasks.tts_task import resolve_tts_checkpoint_path, run_tts_evaluation
 from src.tasks.registry import get_task_spec
 from src.tasks.unified_task import resolve_unified_checkpoint_path, run_unified_evaluation
 from src.utils.runtime import build_run_summary, render_summary
-from src.utils.wandb_logging import log_run_summary_to_wandb
+from src.utils.wandb_logging import log_run_summary_to_wandb_best_effort as log_run_summary_to_wandb
 
 
 def run(cfg: DictConfig) -> str:
     get_task_spec(str(cfg.task.name))
-    get_model_spec(str(cfg.task.name))
+    get_model_spec(str(cfg.model.name))
     summary = dict(build_run_summary(cfg, stage="evaluate"))
     if str(cfg.task.name) == "asr_only" and resolve_asr_checkpoint_path(cfg) is not None:
         summary.update({key: str(value) for key, value in run_asr_evaluation(cfg).items()})

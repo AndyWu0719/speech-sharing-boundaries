@@ -1,9 +1,23 @@
 from dataclasses import dataclass
+from functools import lru_cache
+import importlib
 import json
 from pathlib import Path
 
+import numpy as np
 import torch
 import torchaudio
+
+from src.data.tokenizer import GraphemeTokenizer
+from src.evaluation.asr_metrics import compute_cer, compute_wer
+
+
+DEFAULT_TTS_ASR_BACKEND = "torchaudio_wav2vec2_asr_base_960h"
+DEBUG_TTS_ASR_BACKEND = "debug_constant_blank_asr"
+_TEXT_NORMALIZER = GraphemeTokenizer()
+_WAVEFORM_METRIC_SAMPLE_RATE_HZ = 16_000
+_MCD_MFCC_DIM = 13
+_MIN_WAVEFORM_METRIC_SAMPLES = _WAVEFORM_METRIC_SAMPLE_RATE_HZ // 4
 
 
 def compute_mel_l1(prediction: torch.Tensor, target: torch.Tensor, mel_lens: torch.Tensor) -> float:
@@ -36,6 +50,10 @@ def trim_generated_mels(prediction: torch.Tensor, predicted_lens: torch.Tensor) 
     for mel, length in zip(prediction, predicted_lens, strict=True):
         trimmed.append(mel[: max(1, int(length.item()))].detach().cpu())
     return trimmed
+
+
+def trim_reference_mels(reference: torch.Tensor, reference_lens: torch.Tensor) -> list[torch.Tensor]:
+    return trim_generated_mels(reference, reference_lens)
 
 
 def compute_finite_output_rate(trimmed_mels: list[torch.Tensor]) -> float:
@@ -87,6 +105,39 @@ def summarize_tts_usability(prediction: torch.Tensor, predicted_lens: torch.Tens
     )
 
 
+def compute_mel_ssim(prediction: torch.Tensor, target: torch.Tensor) -> float:
+    if prediction.shape != target.shape:
+        raise ValueError("prediction and target must share the same shape for SSIM")
+    if prediction.ndim != 2:
+        raise ValueError("expected [time, mel] tensors for SSIM")
+    try:
+        from skimage.metrics import structural_similarity
+    except ImportError as error:  # pragma: no cover - exercised via environment contract
+        raise RuntimeError("mel SSIM requires scikit-image") from error
+
+    prediction_np = prediction.detach().cpu().float().numpy()
+    target_np = target.detach().cpu().float().numpy()
+    data_min = min(float(prediction_np.min()), float(target_np.min()))
+    data_max = max(float(prediction_np.max()), float(target_np.max()))
+    data_range = max(data_max - data_min, 1.0)
+    min_extent = min(prediction_np.shape)
+    if min_extent < 3:
+        return 1.0 if np.allclose(prediction_np, target_np) else 0.0
+    win_size = min(7, min_extent if min_extent % 2 == 1 else min_extent - 1)
+    return float(structural_similarity(prediction_np, target_np, data_range=data_range, win_size=win_size))
+
+
+def compute_average_mel_ssim(predicted_mels: list[torch.Tensor], reference_mels: list[torch.Tensor]) -> float:
+    if not predicted_mels or not reference_mels:
+        return 0.0
+    scores: list[float] = []
+    for predicted, reference in zip(predicted_mels, reference_mels, strict=True):
+        frame_count = max(1, min(predicted.shape[0], reference.shape[0]))
+        mel_bins = max(1, min(predicted.shape[1], reference.shape[1]))
+        scores.append(compute_mel_ssim(predicted[:frame_count, :mel_bins], reference[:frame_count, :mel_bins]))
+    return float(sum(scores) / len(scores))
+
+
 def log_mel_to_waveform(
     log_mel: torch.Tensor,
     sample_rate_hz: int,
@@ -110,6 +161,301 @@ def log_mel_to_waveform(
     spectrogram = inverse_mel(mel)
     waveform = griffin_lim(spectrogram).unsqueeze(0)
     return waveform
+
+
+def render_mels_to_waveforms(
+    trimmed_mels: list[torch.Tensor],
+    sample_rate_hz: int,
+    n_fft: int,
+    hop_length: int,
+    win_length: int,
+    n_mels: int,
+) -> list[torch.Tensor]:
+    return [
+        log_mel_to_waveform(
+            mel,
+            sample_rate_hz=sample_rate_hz,
+            n_fft=n_fft,
+            hop_length=hop_length,
+            win_length=win_length,
+            n_mels=n_mels,
+        )
+        for mel in trimmed_mels
+    ]
+
+
+def summarize_tts_intelligibility(references: list[str], hypotheses: list[str], backend_name: str) -> dict[str, object]:
+    normalized_references = [_TEXT_NORMALIZER.normalize(text) for text in references]
+    normalized_hypotheses = [_TEXT_NORMALIZER.normalize(text) for text in hypotheses]
+    return {
+        "tts_asr_backend": backend_name,
+        "tts_asr_wer": compute_wer(normalized_references, normalized_hypotheses),
+        "tts_asr_cer": compute_cer(normalized_references, normalized_hypotheses),
+    }
+
+
+def _decode_torchaudio_ctc_tokens(token_ids: list[int], labels: tuple[str, ...]) -> str:
+    blank_id = 0
+    collapsed: list[str] = []
+    previous = None
+    for token_id in token_ids:
+        if token_id == blank_id:
+            previous = None
+            continue
+        if token_id != previous:
+            label = labels[token_id]
+            collapsed.append(" " if label == "|" else label.lower())
+        previous = token_id
+    return "".join(collapsed)
+
+
+@lru_cache(maxsize=1)
+def _load_torchaudio_wav2vec2_backend() -> tuple[torch.nn.Module, int, tuple[str, ...]]:
+    bundle = torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H
+    model = bundle.get_model().eval()
+    return model, int(bundle.sample_rate), tuple(bundle.get_labels())
+
+
+def transcribe_waveforms_with_asr_backend(
+    waveforms: list[torch.Tensor],
+    sample_rate_hz: int,
+    backend_name: str = DEFAULT_TTS_ASR_BACKEND,
+) -> list[str]:
+    if backend_name == DEBUG_TTS_ASR_BACKEND:
+        return ["" for _ in waveforms]
+    if backend_name != DEFAULT_TTS_ASR_BACKEND:
+        raise ValueError(f"Unsupported TTS ASR backend: {backend_name}")
+
+    model, backend_sample_rate_hz, labels = _load_torchaudio_wav2vec2_backend()
+    hypotheses: list[str] = []
+    with torch.no_grad():
+        for waveform in waveforms:
+            mono = waveform.detach().cpu()
+            if mono.ndim == 2:
+                mono = mono.mean(dim=0)
+            if sample_rate_hz != backend_sample_rate_hz:
+                mono = torchaudio.functional.resample(mono, sample_rate_hz, backend_sample_rate_hz)
+            emissions, _ = model(mono.unsqueeze(0))
+            token_ids = emissions[0].argmax(dim=-1).cpu().tolist()
+            hypotheses.append(_TEXT_NORMALIZER.normalize(_decode_torchaudio_ctc_tokens(token_ids, labels)))
+    return hypotheses
+
+
+def _load_metric_dependency(module_name: str, install_name: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError as error:  # pragma: no cover - exercised via explicit missing-dependency tests
+        raise RuntimeError(
+            f"TTS waveform metrics require '{install_name}' in conda env 'unified-asr-tts'. "
+            f"Install with: conda run -n unified-asr-tts python -m pip install {install_name}"
+        ) from error
+
+
+def _prepare_waveform_for_metrics(
+    waveform: torch.Tensor,
+    sample_rate_hz: int,
+    target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+) -> torch.Tensor:
+    mono = waveform.detach().cpu().float()
+    if mono.ndim == 2:
+        mono = mono.mean(dim=0)
+    if sample_rate_hz != target_sample_rate_hz:
+        mono = torchaudio.functional.resample(mono, sample_rate_hz, target_sample_rate_hz)
+    return mono
+
+
+def _align_metric_waveforms(
+    predicted_waveform: torch.Tensor,
+    reference_waveform: torch.Tensor,
+    sample_rate_hz: int,
+    target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    predicted = _prepare_waveform_for_metrics(
+        predicted_waveform,
+        sample_rate_hz=sample_rate_hz,
+        target_sample_rate_hz=target_sample_rate_hz,
+    )
+    reference = _prepare_waveform_for_metrics(
+        reference_waveform,
+        sample_rate_hz=sample_rate_hz,
+        target_sample_rate_hz=target_sample_rate_hz,
+    )
+    aligned_length = max(1, min(predicted.numel(), reference.numel()))
+    predicted = predicted[:aligned_length]
+    reference = reference[:aligned_length]
+    if aligned_length < _MIN_WAVEFORM_METRIC_SAMPLES:
+        pad_width = _MIN_WAVEFORM_METRIC_SAMPLES - aligned_length
+        predicted = torch.nn.functional.pad(predicted, (0, pad_width))
+        reference = torch.nn.functional.pad(reference, (0, pad_width))
+    return predicted, reference
+
+
+def _compute_mfcc_frames(
+    waveform: torch.Tensor,
+    sample_rate_hz: int,
+    n_mfcc: int = _MCD_MFCC_DIM,
+) -> torch.Tensor:
+    transform = torchaudio.transforms.MFCC(
+        sample_rate=sample_rate_hz,
+        n_mfcc=n_mfcc,
+        melkwargs={
+            "n_fft": 1024,
+            "hop_length": 256,
+            "win_length": 1024,
+            "n_mels": 40,
+            "center": True,
+            "power": 2.0,
+        },
+    )
+    features = transform(waveform.unsqueeze(0)).squeeze(0).transpose(0, 1)
+    if features.shape[1] > 1:
+        return features[:, 1:]
+    return features
+
+
+def _dtw_average_distance(cost_matrix: np.ndarray) -> float:
+    time_steps, ref_steps = cost_matrix.shape
+    total_cost = np.full((time_steps + 1, ref_steps + 1), np.inf, dtype=np.float64)
+    path_length = np.zeros((time_steps + 1, ref_steps + 1), dtype=np.int64)
+    total_cost[0, 0] = 0.0
+
+    for time_index in range(1, time_steps + 1):
+        for ref_index in range(1, ref_steps + 1):
+            predecessors = (
+                (total_cost[time_index - 1, ref_index], path_length[time_index - 1, ref_index]),
+                (total_cost[time_index, ref_index - 1], path_length[time_index, ref_index - 1]),
+                (total_cost[time_index - 1, ref_index - 1], path_length[time_index - 1, ref_index - 1]),
+            )
+            best_cost, best_path_length = min(predecessors, key=lambda item: item[0])
+            total_cost[time_index, ref_index] = cost_matrix[time_index - 1, ref_index - 1] + best_cost
+            path_length[time_index, ref_index] = best_path_length + 1
+
+    final_path_length = max(int(path_length[time_steps, ref_steps]), 1)
+    return float(total_cost[time_steps, ref_steps] / final_path_length)
+
+
+def compute_mcd(
+    predicted_waveform: torch.Tensor,
+    reference_waveform: torch.Tensor,
+    sample_rate_hz: int,
+    target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+) -> float:
+    predicted, reference = _align_metric_waveforms(
+        predicted_waveform,
+        reference_waveform,
+        sample_rate_hz=sample_rate_hz,
+        target_sample_rate_hz=target_sample_rate_hz,
+    )
+    predicted_frames = _compute_mfcc_frames(predicted, sample_rate_hz=target_sample_rate_hz)
+    reference_frames = _compute_mfcc_frames(reference, sample_rate_hz=target_sample_rate_hz)
+    if predicted_frames.numel() == 0 or reference_frames.numel() == 0:
+        return 0.0
+
+    predicted_np = predicted_frames.numpy()
+    reference_np = reference_frames.numpy()
+    deltas = predicted_np[:, None, :] - reference_np[None, :, :]
+    euclidean_cost = np.linalg.norm(deltas, axis=2)
+    average_distance = _dtw_average_distance(euclidean_cost)
+    return float((10.0 / np.log(10.0)) * np.sqrt(2.0) * average_distance)
+
+
+def compute_waveform_objective_metrics(
+    predicted_waveforms: list[torch.Tensor],
+    reference_waveforms: list[torch.Tensor],
+    sample_rate_hz: int,
+    target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+) -> dict[str, float]:
+    pesq_module = _load_metric_dependency("pesq", "pesq")
+    pystoi_module = _load_metric_dependency("pystoi", "pystoi")
+
+    pesq_scores: list[float] = []
+    stoi_scores: list[float] = []
+    estoi_scores: list[float] = []
+    mcd_scores: list[float] = []
+
+    for predicted_waveform, reference_waveform in zip(predicted_waveforms, reference_waveforms, strict=True):
+        predicted, reference = _align_metric_waveforms(
+            predicted_waveform,
+            reference_waveform,
+            sample_rate_hz=sample_rate_hz,
+            target_sample_rate_hz=target_sample_rate_hz,
+        )
+        predicted_np = predicted.numpy().astype(np.float32)
+        reference_np = reference.numpy().astype(np.float32)
+        try:
+            pesq_value = float(pesq_module.pesq(target_sample_rate_hz, reference_np, predicted_np, "wb"))
+        except Exception:
+            pesq_value = 0.0
+        try:
+            stoi_value = float(pystoi_module.stoi(reference_np, predicted_np, target_sample_rate_hz, extended=False))
+        except Exception:
+            stoi_value = 0.0
+        try:
+            estoi_value = float(pystoi_module.stoi(reference_np, predicted_np, target_sample_rate_hz, extended=True))
+        except Exception:
+            estoi_value = 0.0
+        pesq_scores.append(0.0 if not np.isfinite(pesq_value) else pesq_value)
+        stoi_scores.append(0.0 if not np.isfinite(stoi_value) else stoi_value)
+        estoi_scores.append(0.0 if not np.isfinite(estoi_value) else estoi_value)
+        mcd_scores.append(
+            compute_mcd(
+                predicted_waveform,
+                reference_waveform,
+                sample_rate_hz=sample_rate_hz,
+                target_sample_rate_hz=target_sample_rate_hz,
+            )
+        )
+
+    return {
+        "tts_waveform_pesq": float(sum(pesq_scores) / len(pesq_scores)),
+        "tts_stoi": float(sum(stoi_scores) / len(stoi_scores)),
+        "tts_estoi": float(sum(estoi_scores) / len(estoi_scores)),
+        "tts_mcd": float(sum(mcd_scores) / len(mcd_scores)),
+    }
+
+
+def summarize_generated_tts_outputs(
+    predicted_mels: list[torch.Tensor],
+    reference_mels: list[torch.Tensor],
+    references: list[str],
+    sample_rate_hz: int,
+    n_fft: int,
+    hop_length: int,
+    win_length: int,
+    n_mels: int,
+    asr_backend_name: str = DEFAULT_TTS_ASR_BACKEND,
+) -> dict[str, object]:
+    predicted_waveforms = render_mels_to_waveforms(
+        predicted_mels,
+        sample_rate_hz=sample_rate_hz,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        win_length=win_length,
+        n_mels=n_mels,
+    )
+    reference_waveforms = render_mels_to_waveforms(
+        reference_mels,
+        sample_rate_hz=sample_rate_hz,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        win_length=win_length,
+        n_mels=n_mels,
+    )
+    hypotheses = transcribe_waveforms_with_asr_backend(
+        predicted_waveforms,
+        sample_rate_hz=sample_rate_hz,
+        backend_name=asr_backend_name,
+    )
+    summary = summarize_tts_intelligibility(references, hypotheses, backend_name=asr_backend_name)
+    summary["tts_mel_ssim"] = compute_average_mel_ssim(predicted_mels, reference_mels)
+    summary.update(
+        compute_waveform_objective_metrics(
+            predicted_waveforms=predicted_waveforms,
+            reference_waveforms=reference_waveforms,
+            sample_rate_hz=sample_rate_hz,
+        )
+    )
+    return summary
 
 
 def save_tts_artifacts(

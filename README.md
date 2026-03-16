@@ -1,12 +1,14 @@
 # Unified ASR/TTS Phase A Platform
 
-This repository is now organized around one mainline objective: establish a minimally usable ASR/TTS comparison platform first, then compare latent-sharing strategies only inside that usable regime.
+This repository is now organized around one mainline objective: establish a usable ASR+TTS unified baseline first, then compare latent-sharing strategies only inside that usable regime.
 
-The active source of truth is [docs/plans/2026-03-12-espnet2-phasea-reset-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-12-espnet2-phasea-reset-design.md).
+The active source of truth is [docs/research_plan.md](/data0/determined/users/andywu/workplace/docs/research_plan.md) together with [docs/technical_design.md](/data0/determined/users/andywu/workplace/docs/technical_design.md).
 
 ## Active Mainline
 
-- Phase A models: `asr_only`, `tts_only`, `unified_shared_trunk`
+- Phase A0 anchor rows: `asr_only`, `tts_only`
+- Phase A1 unified U0 row: `unified_shared_trunk`
+- Phase B comparison rows after U0 success: `unified_full_share`, `unified_shared_trunk`, `unified_factorized_content_only`
 - ASR train/eval: LibriSpeech `train-clean-100` -> `dev-clean`
 - TTS train/eval: LibriTTS `train-clean-100` -> speaker-preserving utterance holdout
 - Default runtime: GPUs `2,3`
@@ -23,6 +25,8 @@ conda activate unified-asr-tts
 scripts/smoke_test.sh
 ```
 
+Project launchers assume `unified-asr-tts` by default unless `CONDA_ENV_NAME` is explicitly overridden.
+
 For a single-GPU debug fallback:
 
 ```bash
@@ -37,24 +41,24 @@ scripts/launch_eval.sh task=tts_only experiment=phasea_eval
 scripts/run_phasea_u0_reset.sh
 ```
 
-`scripts/run_phasea_u0_reset.sh` is the active batch launcher for the first Phase A execution round.
+`scripts/run_phasea_u0_reset.sh` is the active batch launcher for the anchor rows plus the first unified U0 execution round. Structural ablation launchers stay deferred until U0 is already usable on both tasks.
 
 ## Repository Layout
 
 ```text
-configs/              Hydra groups for active and exploratory recipes
-docs/                 active mainline docs plus exploratory archives
+configs/              Hydra groups for active and legacy recipes
+docs/                 active mainline docs plus legacy archives
 outputs/              active and archived experiment outputs
 scripts/              active launchers
-scripts/exploratory/  archived exploratory launchers
+scripts/legacy/       archived legacy launchers
 src/                  models, tasks, data, metrics, entrypoints
 tests/                contract, smoke, evaluation, and unified coverage
 ```
 
-## Exploratory History
+## Legacy History
 
-Older proxy-first, factorized-first, and stronger-validation material was moved under explicit exploratory locations:
+Older proxy-first, factorized-first, and stronger-validation material was moved under explicit legacy locations:
 
-- [docs/exploratory/README.md](/data0/determined/users/andywu/workplace/docs/exploratory/README.md)
-- [scripts/exploratory/](/data0/determined/users/andywu/workplace/scripts/exploratory)
-- [outputs/exploratory/README.md](/data0/determined/users/andywu/workplace/outputs/exploratory/README.md)
+- [docs/legacy/README.md](/data0/determined/users/andywu/workplace/docs/legacy/README.md)
+- [scripts/legacy/](/data0/determined/users/andywu/workplace/scripts/legacy)
+- [outputs/legacy/README.md](/data0/determined/users/andywu/workplace/outputs/legacy/README.md)

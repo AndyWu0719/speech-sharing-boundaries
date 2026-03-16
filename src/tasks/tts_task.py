@@ -10,13 +10,17 @@ from omegaconf import DictConfig, OmegaConf
 from src.data.collators import TTSCollator, TTSCollatorOutput, collate_tts_with_metadata
 from src.data.libritts import LibriTTSDataset
 from src.data.tokenizer import GraphemeTokenizer
+from src.evaluation.asr_metrics import decode_references
 from src.evaluation.tts_metrics import (
+    DEFAULT_TTS_ASR_BACKEND,
     compute_collapsed_output_rate,
     compute_duration_ratio_median,
     compute_finite_output_rate,
     compute_mel_l1,
     compute_non_silent_rate,
     save_tts_artifacts,
+    summarize_generated_tts_outputs,
+    trim_reference_mels,
     trim_generated_mels,
 )
 from src.models.baselines.tts_mel import TTSMelModel
@@ -288,7 +292,9 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     tts_mel_total = 0.0
     tts_batches = 0
     all_trimmed_mels: list[torch.Tensor] = []
+    all_reference_mels: list[torch.Tensor] = []
     all_utterance_ids: list[str] = []
+    references: list[str] = []
     predicted_lens: list[torch.Tensor] = []
     reference_lens: list[torch.Tensor] = []
 
@@ -316,7 +322,9 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
             reference_len_batch = batch.mel_lens.detach().cpu()
             all_trimmed_mels.extend(trim_generated_mels(generated_output["mel"], generated_lens))
+            all_reference_mels.extend(trim_reference_mels(batch.mel, reference_len_batch))
             all_utterance_ids.extend(collated.metadata.utterance_id)
+            references.extend(decode_references(task.tokenizer, batch.text_tokens, batch.text_lens))
             predicted_lens.append(generated_lens)
             reference_lens.append(reference_len_batch)
             tts_batches += 1
@@ -334,8 +342,19 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         n_mels=int(cfg.data.n_mels),
         limit=artifact_limit,
     )
+    generated_summary = summarize_generated_tts_outputs(
+        predicted_mels=all_trimmed_mels,
+        reference_mels=all_reference_mels,
+        references=references,
+        sample_rate_hz=int(cfg.data.sample_rate_hz),
+        n_fft=int(cfg.data.n_fft),
+        hop_length=int(cfg.data.hop_length),
+        win_length=int(cfg.data.win_length),
+        n_mels=int(cfg.data.n_mels),
+        asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+    )
 
-    return {
+    summary: dict[str, float | str] = {
         "status": "completed",
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
@@ -348,3 +367,5 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         "tts_artifact_count": float(artifact_count),
         "tts_artifact_root": str(artifact_root),
     }
+    summary.update({key: value for key, value in generated_summary.items() if isinstance(value, (float, str))})
+    return summary

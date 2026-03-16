@@ -25,6 +25,12 @@ TASK_SPECS = {
         "Unified model with factorized sharing.",
         "unified_factorized",
     ),
+    "unified_factorized_content_only": TaskSpec(
+        "unified_factorized_content_only",
+        "train",
+        "Canonical unified model with structural content/acoustic factorization only.",
+        "unified_factorized_content_only",
+    ),
 }
 
 

@@ -65,7 +65,7 @@
   - `tts_only` already passes basic validity heuristics at `15000` steps
   - `asr_only` remains far from the requested usable gate on LibriSpeech `dev-clean`
   - `unified_shared_trunk` remains clearly unusable on ASR even though its TTS validity heuristics look acceptable
-- Existing launcher and output naming still foreground the old exploratory narrative:
+- Existing launcher and output naming still foreground the old legacy narrative:
   - `scripts/run_ablation_suite.sh`
   - `scripts/run_stronger_validation_batch.sh`
   - `scripts/run_phase2b_recipe_revision_batch.sh`
@@ -98,9 +98,9 @@
 - `asr_only` and `tts_only` now support checkpoint resume, which makes progressive readout launchers viable without retraining from scratch.
 - The active launcher surface is now Phase-A-first:
   - new: `scripts/run_phasea_u0_reset.sh`
-  - archived: `scripts/exploratory/run_ablation_suite.sh`
-  - archived: `scripts/exploratory/run_stronger_validation_batch.sh`
-  - archived: `scripts/exploratory/run_phase2b_recipe_revision_batch.sh`
+  - archived: `scripts/legacy/run_ablation_suite.sh`
+  - archived: `scripts/legacy/run_stronger_validation_batch.sh`
+  - archived: `scripts/legacy/run_phase2b_recipe_revision_batch.sh`
 - Active docs now point to the new Phase A source of truth and use conda-first environment setup through `environment.yml`.
 - The remaining non-code blocker is external data state:
   - `/data0/determined/users/andywu/data/raw/LibriSpeech/train/train-clean-100` exists
@@ -110,3 +110,38 @@
 - Conclusion:
   - the repository implementation is ready
   - the first Phase A batch is not fully launch-ready until the external `eval-heldout` TTS split exists
+
+## 2026-03-15 Canonical Sharing Findings
+
+- The older exploratory `unified_factorized` row is not identical to the desired Phase B hypothesis row:
+  - it already separates `z_c` and `z_a`
+  - but it also bundles GRL plus speaker/F0/energy auxiliary losses into the row definition
+- For the first controlled sharing-boundary table, the cleaner mechanism definition is:
+  - `unified_factorized_content_only`
+  - shared `z_c`
+  - private `z_a`
+  - no required disentanglement regularizers in the structure definition
+- A SpeechT5-like continuous encoder-decoder is the best canonical family for the internal mechanism study because:
+  - it supports clean full-share and shared-trunk variants
+  - it supports a private TTS acoustic path without changing representation family
+  - it keeps the comparison aligned with the project's content-vs-acoustic boundary question
+- The recommended first internal Phase B comparison surface is exactly:
+  - `unified_full_share`
+  - `unified_shared_trunk`
+  - `unified_factorized_content_only`
+- Additional rows such as GPA-like discrete full-share, GRL variants, injection sweeps, and latent-size sweeps should stay out of the first controlled table.
+
+## 2026-03-15 Legacy Cleanup And Worktree Findings
+
+- The previous archive naming `exploratory` was still reflected in user-facing docs and one contract test even after the mainline had moved on.
+- Renaming the archive surfaces to `legacy` is safe for docs and scripts:
+  - `docs/legacy/`
+  - `scripts/legacy/`
+  - `outputs/legacy/`
+- The old small `full_share` and `factorized_share` implementations can be archived without breaking imports by moving their real code under `src/models/unified/legacy/` and leaving compatibility shims at the original import paths.
+- The implementation worktree created at `.worktrees/canonical-sharing-300m-impl` does not automatically inherit local ignored data artifacts.
+- This repo currently depends on local ignored manifests for some tests:
+  - `data/manifests/libritts_train_clean_100_phasea_holdout.tsv`
+  - `data/manifests/libritts_train_clean_100_phasea_holdout_summary.json`
+- After copying `data/manifests/` into the worktree and updating the one outdated launcher-archive test, the full suite passed in the worktree:
+  - `89 passed`

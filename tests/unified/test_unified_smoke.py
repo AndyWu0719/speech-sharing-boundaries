@@ -7,7 +7,9 @@ import sys
 import wave
 from pathlib import Path
 
+from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+import pytest
 import torch
 
 from src.data.collators import TTSCollator, collate_asr_with_metadata
@@ -29,6 +31,12 @@ from src.tasks.unified_task import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_DIR = REPO_ROOT / "configs"
+
+
+def compose_config(*overrides: str):
+    with initialize_config_dir(version_base=None, config_dir=str(CONFIG_DIR)):
+        return compose(config_name="config", overrides=list(overrides))
 
 
 def _write_wav(path: Path, sample_rate: int, duration_s: float, frequency_hz: float) -> None:
@@ -120,6 +128,57 @@ def _build_manifest_only_libritts(root: Path) -> Path:
         f"{utterance_id}\tOriginal text\tNormalized text\n"
     )
     return root
+
+
+def _canonical_tiny_overrides(task_name: str, model_name: str) -> list[str]:
+    return [
+        f"task={task_name}",
+        "data=unified_librispeech_libritts",
+        f"model={model_name}",
+        "experiment=unified_canonical_ablation",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "trainer.max_steps=0",
+        "model.d_model=48",
+        "model.ffn_dim=192",
+        "model.num_heads=4",
+        "model.encoder_layers=4",
+        "model.decoder_layers=3",
+        "model.num_speakers=64",
+        "model.speaker_embedding_dim=24",
+        "model.max_text_positions=64",
+        "model.max_speech_positions=128",
+    ]
+
+
+def _canonical_cli_smoke_overrides(
+    task_name: str,
+    model_name: str,
+    *,
+    asr_root: Path,
+    tts_root: Path,
+) -> list[str]:
+    return [
+        override
+        for override in _canonical_tiny_overrides(task_name, model_name)
+        if override != "trainer.max_steps=0"
+    ] + [
+        "trainer=smoke",
+        f"data.asr.dataset_root={asr_root}",
+        "data.asr.split=train-clean-100",
+        f"data.tts.dataset_root={tts_root}",
+        "data.tts.split=train-clean-100",
+    ]
+
+
+def _run_cli(module_name: str, *overrides: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", module_name, *overrides],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_factorized_model_exposes_probeable_zc_and_za(tmp_path: Path) -> None:
@@ -300,6 +359,97 @@ def test_unified_task_supports_ratio_schedule_for_asr_extension() -> None:
     assert task._schedule() == ["asr", "asr", "asr", "tts"]
 
 
+def test_canonical_full_share_supports_one_asr_batch_forward(tmp_path: Path) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+    cfg = compose_config(
+        *_canonical_tiny_overrides("unified_full_share", "unified_full_share_300m"),
+        f"data.asr.dataset_root={asr_root}",
+        "data.asr.split=train-clean-100",
+        f"data.tts.dataset_root={tts_root}",
+        "data.tts.split=train-clean-100",
+    )
+
+    task = UnifiedTask(cfg)
+    model = task.build_model()
+    loader, _ = task.build_asr_dataloader(shuffle=False)
+    collated = next(iter(loader))
+    output = model.forward_asr(collated.batch)
+
+    assert output["logits"].shape[0] == 2
+    assert output["logit_lens"].shape == (2,)
+
+
+def test_canonical_factorized_content_only_supports_one_tts_batch_forward(tmp_path: Path) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+    cfg = compose_config(
+        *_canonical_tiny_overrides("unified_factorized_content_only", "unified_factorized_content_only_300m"),
+        f"data.asr.dataset_root={asr_root}",
+        "data.asr.split=train-clean-100",
+        f"data.tts.dataset_root={tts_root}",
+        "data.tts.split=train-clean-100",
+    )
+
+    task = UnifiedTask(cfg)
+    model = task.build_model()
+    loader, _ = task.build_tts_dataloader(shuffle=False)
+    batch = next(iter(loader))
+    output = model.forward_tts(batch)
+
+    assert output["mel"].shape[0] == 2
+    assert output["mel"].shape[2] == 80
+    assert "z_a" in output
+
+
+def test_unified_task_train_summary_emits_optional_canonical_metadata_only_for_canonical_rows(tmp_path: Path) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+
+    canonical_cfg = compose_config(
+        *_canonical_tiny_overrides("unified_factorized_content_only", "unified_factorized_content_only_300m"),
+        f"data.asr.dataset_root={asr_root}",
+        "data.asr.split=train-clean-100",
+        f"data.tts.dataset_root={tts_root}",
+        "data.tts.split=train-clean-100",
+    )
+    canonical_summary = UnifiedTask(canonical_cfg).run_train(max_steps=0)
+
+    assert canonical_summary["canonical_row_name"] == "unified_factorized_content_only"
+    assert canonical_summary["canonical_sharing_regime"] == "factorized_content_only"
+    assert canonical_summary["canonical_total_parameter_count"] > 0
+    assert canonical_summary["canonical_shared_parameter_count"] > 0
+    assert canonical_summary["canonical_private_parameter_count"] > 0
+    assert canonical_summary["canonical_has_za"] is True
+
+    legacy_cfg = compose_config(
+        "task=unified_factorized",
+        "data=unified_librispeech_libritts",
+        "model=unified_factorized",
+        "experiment=unified_alternating",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "trainer.max_steps=0",
+        "model.hidden_dim=48",
+        "model.encoder_layers=1",
+        "model.num_speakers=64",
+        "model.speaker_embedding_dim=24",
+        "model.acoustic_dim=16",
+        f"data.asr.dataset_root={asr_root}",
+        "data.asr.split=train-clean-100",
+        f"data.tts.dataset_root={tts_root}",
+        "data.tts.split=train-clean-100",
+    )
+    legacy_summary = UnifiedTask(legacy_cfg).run_train(max_steps=0)
+
+    assert "canonical_row_name" not in legacy_summary
+    assert "canonical_sharing_regime" not in legacy_summary
+    assert "canonical_total_parameter_count" not in legacy_summary
+    assert "canonical_shared_parameter_count" not in legacy_summary
+    assert "canonical_private_parameter_count" not in legacy_summary
+    assert "canonical_has_za" not in legacy_summary
+
+
 def test_unified_full_share_train_smoke_run(tmp_path: Path) -> None:
     asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
     tts_root = _build_tiny_libritts(tmp_path / "libritts")
@@ -468,6 +618,212 @@ def test_unified_factorized_train_smoke_run(tmp_path: Path) -> None:
     assert "completed_steps: 2" in result.stdout
 
 
+def test_canonical_full_share_train_smoke_run_emits_canonical_metadata(tmp_path: Path) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.train",
+            "task=unified_full_share",
+            "data=unified_librispeech_libritts",
+            "model=unified_full_share_300m",
+            "experiment=unified_canonical_ablation",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            "model.d_model=48",
+            "model.ffn_dim=192",
+            "model.num_heads=4",
+            "model.encoder_layers=4",
+            "model.decoder_layers=3",
+            "model.num_speakers=64",
+            "model.speaker_embedding_dim=24",
+            "model.max_text_positions=64",
+            "model.max_speech_positions=128",
+            f"data.asr.dataset_root={asr_root}",
+            "data.asr.split=train-clean-100",
+            f"data.tts.dataset_root={tts_root}",
+            "data.tts.split=train-clean-100",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "task: unified_full_share" in result.stdout
+    assert "completed_steps: 2" in result.stdout
+    assert "canonical_row_name: unified_full_share" in result.stdout
+    assert "canonical_sharing_regime: full_share" in result.stdout
+    assert "canonical_total_parameter_count:" in result.stdout
+    assert "canonical_shared_parameter_count:" in result.stdout
+    assert "canonical_private_parameter_count:" in result.stdout
+    assert "canonical_has_za: False" in result.stdout
+
+
+def test_canonical_shared_trunk_train_smoke_run_emits_canonical_metadata(tmp_path: Path) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.train",
+            "task=unified_shared_trunk",
+            "data=unified_librispeech_libritts",
+            "model=unified_shared_trunk_300m",
+            "experiment=unified_canonical_ablation",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            "model.d_model=48",
+            "model.ffn_dim=192",
+            "model.num_heads=4",
+            "model.encoder_layers=4",
+            "model.decoder_layers=3",
+            "model.num_speakers=64",
+            "model.speaker_embedding_dim=24",
+            "model.max_text_positions=64",
+            "model.max_speech_positions=128",
+            f"data.asr.dataset_root={asr_root}",
+            "data.asr.split=train-clean-100",
+            f"data.tts.dataset_root={tts_root}",
+            "data.tts.split=train-clean-100",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "task: unified_shared_trunk" in result.stdout
+    assert "completed_steps: 2" in result.stdout
+    assert "canonical_row_name: unified_shared_trunk" in result.stdout
+    assert "canonical_sharing_regime: shared_trunk" in result.stdout
+    assert "canonical_total_parameter_count:" in result.stdout
+    assert "canonical_shared_parameter_count:" in result.stdout
+    assert "canonical_private_parameter_count:" in result.stdout
+    assert "canonical_has_za: False" in result.stdout
+
+
+def test_canonical_factorized_content_only_train_smoke_run_emits_canonical_metadata(tmp_path: Path) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / "libritts")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.train",
+            "task=unified_factorized_content_only",
+            "data=unified_librispeech_libritts",
+            "model=unified_factorized_content_only_300m",
+            "experiment=unified_canonical_ablation",
+            "runtime=single_gpu",
+            "trainer=smoke",
+            "logging=disabled",
+            "model.d_model=48",
+            "model.ffn_dim=192",
+            "model.num_heads=4",
+            "model.encoder_layers=4",
+            "model.decoder_layers=3",
+            "model.num_speakers=64",
+            "model.speaker_embedding_dim=24",
+            "model.max_text_positions=64",
+            "model.max_speech_positions=128",
+            f"data.asr.dataset_root={asr_root}",
+            "data.asr.split=train-clean-100",
+            f"data.tts.dataset_root={tts_root}",
+            "data.tts.split=train-clean-100",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "task: unified_factorized_content_only" in result.stdout
+    assert "completed_steps: 2" in result.stdout
+    assert "canonical_row_name: unified_factorized_content_only" in result.stdout
+    assert "canonical_sharing_regime: factorized_content_only" in result.stdout
+    assert "canonical_total_parameter_count:" in result.stdout
+    assert "canonical_shared_parameter_count:" in result.stdout
+    assert "canonical_private_parameter_count:" in result.stdout
+    assert "canonical_has_za: True" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("task_name", "model_name", "sharing_regime", "expected_has_za"),
+    [
+        ("unified_full_share", "unified_full_share_300m", "full_share", False),
+        ("unified_shared_trunk", "unified_shared_trunk_300m", "shared_trunk", False),
+        (
+            "unified_factorized_content_only",
+            "unified_factorized_content_only_300m",
+            "factorized_content_only",
+            True,
+        ),
+    ],
+)
+def test_canonical_checkpoint_backed_evaluate_and_probe_smoke_emit_canonical_metadata(
+    tmp_path: Path,
+    task_name: str,
+    model_name: str,
+    sharing_regime: str,
+    expected_has_za: bool,
+) -> None:
+    asr_root = _build_tiny_librispeech(tmp_path / f"{task_name}_librispeech")
+    tts_root = _build_tiny_libritts(tmp_path / f"{task_name}_libritts")
+    checkpoint_path = tmp_path / f"{model_name}.pt"
+    artifact_root = tmp_path / f"{model_name}_artifacts"
+    smoke_overrides = _canonical_cli_smoke_overrides(
+        task_name,
+        model_name,
+        asr_root=asr_root,
+        tts_root=tts_root,
+    )
+
+    train_result = _run_cli(
+        "src.train",
+        *smoke_overrides,
+        f"experiment.checkpoint_path={checkpoint_path}",
+    )
+
+    assert train_result.returncode == 0, train_result.stderr
+    assert checkpoint_path.exists()
+
+    eval_result = _run_cli(
+        "src.evaluate",
+        *smoke_overrides,
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+        "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+    )
+    probe_result = _run_cli(
+        "src.probe",
+        *smoke_overrides,
+        f"experiment.checkpoint_path={checkpoint_path}",
+    )
+
+    assert eval_result.returncode == 0, eval_result.stderr
+    assert probe_result.returncode == 0, probe_result.stderr
+
+    for summary in (eval_result.stdout, probe_result.stdout):
+        assert f"canonical_row_name: {task_name}" in summary
+        assert f"canonical_sharing_regime: {sharing_regime}" in summary
+        assert "canonical_total_parameter_count:" in summary
+        assert "canonical_shared_parameter_count:" in summary
+        assert "canonical_private_parameter_count:" in summary
+        assert f"canonical_has_za: {expected_has_za}" in summary
+
+
 def test_unified_datasets_support_multiple_training_splits(tmp_path: Path) -> None:
     asr_root = _build_multi_split_librispeech(tmp_path / "librispeech")
     tts_root = _build_multi_split_libritts(tmp_path / "libritts")
@@ -552,6 +908,7 @@ def test_unified_evaluate_reports_ctc_decode_diagnostics(tmp_path: Path) -> None
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.asr.dataset_root={asr_root}",
             "data.asr.split=train-clean-100",
             f"data.tts.dataset_root={tts_root}",
@@ -577,6 +934,7 @@ def test_unified_evaluate_reports_ctc_decode_diagnostics(tmp_path: Path) -> None
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.asr.dataset_root={asr_root}",
             "data.asr.split=train-clean-100",
             f"data.tts.dataset_root={tts_root}",
@@ -616,6 +974,7 @@ def test_unified_shared_trunk_evaluate_reports_tts_usable_metrics_and_saves_arti
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.asr.dataset_root={asr_root}",
             "data.asr.split=train-clean-100",
             f"data.tts.dataset_root={tts_root}",
@@ -641,6 +1000,7 @@ def test_unified_shared_trunk_evaluate_reports_tts_usable_metrics_and_saves_arti
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.asr.dataset_root={asr_root}",
             "data.asr.split=train-clean-100",
             f"data.tts.dataset_root={tts_root}",
@@ -661,6 +1021,14 @@ def test_unified_shared_trunk_evaluate_reports_tts_usable_metrics_and_saves_arti
     assert "tts_non_silent_rate:" in eval_result.stdout
     assert "tts_duration_ratio_median:" in eval_result.stdout
     assert "tts_collapsed_output_rate:" in eval_result.stdout
+    assert "tts_asr_backend: debug_constant_blank_asr" in eval_result.stdout
+    assert "tts_asr_wer:" in eval_result.stdout
+    assert "tts_asr_cer:" in eval_result.stdout
+    assert "tts_mel_ssim:" in eval_result.stdout
+    assert "tts_waveform_pesq:" in eval_result.stdout
+    assert "tts_stoi:" in eval_result.stdout
+    assert "tts_estoi:" in eval_result.stdout
+    assert "tts_mcd:" in eval_result.stdout
     assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
     assert any(path.suffix == ".pt" for path in artifact_root.rglob("*"))
 
@@ -706,6 +1074,7 @@ def test_unified_shared_trunk_phasea_holdout_evaluation_uses_explicit_tts_eval_s
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.asr.dataset_root={asr_root}",
             f"data.tts.dataset_root={tts_root}",
             f"experiment.checkpoint_path={checkpoint_path}",

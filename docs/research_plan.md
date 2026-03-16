@@ -2,15 +2,34 @@
 
 ## Objective
 
-Phase A establishes a minimally usable ASR/TTS comparison platform. Phase B compares latent-sharing strategies only after the compared rows are usable on held-out evaluation.
+Phase A establishes usable single-task anchors plus one usable ASR+TTS unified baseline. Phase B compares sharing structures only after that unified baseline clears held-out ASR and TTS readouts in the same recipe family. The canonical Phase B family now exists in code and config, with protected runtime/preflight and CLI smoke entrypoints for the three canonical task/model pairs.
 
-## Phase A Scope
+## Active Sequence
 
-- ASR: LibriSpeech `train-clean-100` -> `dev-clean`
-- TTS: LibriTTS `train-clean-100` -> speaker-preserving utterance holdout
-- Unified: shared-trunk only
+### Phase A0: Task Anchors
+
+- ASR anchor: LibriSpeech `train-clean-100` -> `dev-clean`
+- TTS anchor: LibriTTS `train-clean-100` -> speaker-preserving utterance holdout
+- Role: validate data, trainer, checkpoint, and eval paths for each task independently
+
+### Phase A1: Unified U0 Baseline
+
+- Unified baseline row: `unified_shared_trunk`
+- Goal: obtain one already usable ASR+TTS unified system before any sharing-boundary claim
 - Runtime: GPUs `2,3`
 - Logging: W&B by default
+
+### Phase B: Sharing-Boundary Ablation
+
+- Canonical task/model pairs:
+  - `task=unified_full_share`, `model=unified_full_share_300m`
+  - `task=unified_shared_trunk`, `model=unified_shared_trunk_300m`
+  - `task=unified_factorized_content_only`, `model=unified_factorized_content_only_300m`
+- Canonical hypothesis row: `unified_factorized_content_only`
+- Legacy exploratory row retained for compatibility only: `unified_factorized`
+- Requirement: same data leaves, same trainer schedule, same readout steps, same runtime policy, and closely matched capacity
+- Goal: test whether selective content sharing is better than weaker or stronger sharing under the same recipe
+- Canonical family: SpeechT5-like continuous encoder-decoder at roughly `300M` parameters, excluding the frozen vocoder
 
 ## Active Phase A Gates
 
@@ -32,16 +51,32 @@ Phase A establishes a minimally usable ASR/TTS comparison platform. Phase B comp
 - text-only synthesis required
 - saved wav plus spectrogram panel required
 
-## Phase A Models
+### Unified Promotion Gate
+
+- one unified checkpoint family must satisfy the held-out ASR and TTS gates above
+- ablations do not begin until one unified row is already usable on both tasks
+- ASR-only and TTS-only rows are anchors, not evidence for the unified sharing claim
+
+## Active Phase A Engineering Surface
 
 - `asr_only`
 - `tts_only`
-- `unified_shared_trunk`
+- legacy `unified_shared_trunk` as the current U0 engineering baseline
 
-## Deferred To Phase B
+## Implemented Canonical Comparison Surface
 
-- `unified_factorized`
-- `unified_full_share`
+- `unified_full_share` with `unified_full_share_300m`
+- `unified_shared_trunk` with `unified_shared_trunk_300m`
+- `unified_factorized_content_only` with `unified_factorized_content_only_300m`
+- `unified_factorized_content_only` is the current canonical hypothesis row
+- legacy small unified rows remain for compatibility, reproducibility, and exploratory reference
+- the main mechanism table for the current research question is the canonical family, not the old toy-scale family
+
+## Deferred Until After The Canonical Three-Row Comparison
+
+- `private_tts_tail_control`
 - `grl_scale`
 - injection position
+- acoustic latent size
 - staged/ramped factorized training
+- external GPA-style comparison

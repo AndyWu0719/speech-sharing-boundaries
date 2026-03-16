@@ -1,0 +1,84 @@
+from pathlib import Path
+
+import torch
+import torchaudio
+from hydra import compose, initialize_config_dir
+
+from src.tasks.tts_task import TTSTask, run_tts_evaluation
+
+
+CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
+
+
+def compose_config(*overrides: str):
+    with initialize_config_dir(version_base=None, config_dir=str(CONFIG_DIR)):
+        return compose(config_name="config", overrides=list(overrides))
+
+
+def _build_tiny_libritts(root: Path) -> Path:
+    sample_rate_hz = 24_000
+    utterances = [
+        ("41", "12", "41_12_000001", "shared content"),
+        ("42", "15", "42_15_000001", "private acoustics"),
+    ]
+    for speaker_id, chapter_id, utterance_id, text in utterances:
+        chapter_root = root / "train-clean-100" / speaker_id / chapter_id
+        chapter_root.mkdir(parents=True, exist_ok=True)
+        duration_steps = sample_rate_hz // 8
+        waveform = torch.sin(torch.linspace(0, 12.56, steps=duration_steps)).unsqueeze(0)
+        torchaudio.save(str(chapter_root / f"{utterance_id}.wav"), waveform, sample_rate_hz)
+        (chapter_root / f"{utterance_id}.normalized.txt").write_text(text)
+    return root
+
+
+def test_run_tts_evaluation_emits_intelligibility_and_quality_metrics(monkeypatch, tmp_path: Path) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_eval.pt"
+    artifact_root = tmp_path / "tts_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts",
+        "model=tts_mel",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=2",
+        "data.num_workers=0",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
+        lambda waveforms, sample_rate_hz, backend_name: ["shared content", "private acoustic"],
+    )
+
+    summary = run_tts_evaluation(cfg)
+
+    assert summary["status"] == "completed"
+    assert summary["tts_asr_backend"] == "torchaudio_wav2vec2_asr_base_960h"
+    assert "tts_asr_wer" in summary
+    assert "tts_asr_cer" in summary
+    assert "tts_mel_ssim" in summary
+    assert "tts_waveform_pesq" in summary
+    assert "tts_stoi" in summary
+    assert "tts_estoi" in summary
+    assert "tts_mcd" in summary
+    assert summary["tts_artifact_count"] >= 1
+    assert Path(str(summary["tts_artifact_root"])).exists()
+    assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))

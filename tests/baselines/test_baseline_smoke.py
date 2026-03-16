@@ -275,6 +275,7 @@ def test_tts_only_evaluate_reports_usable_metrics_and_saves_artifacts(tmp_path: 
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.dataset_root={corpus_root}",
             "data.split=train-clean-100",
             f"experiment.checkpoint_path={checkpoint_path}",
@@ -291,6 +292,14 @@ def test_tts_only_evaluate_reports_usable_metrics_and_saves_artifacts(tmp_path: 
     assert "tts_non_silent_rate:" in eval_result.stdout
     assert "tts_duration_ratio_median:" in eval_result.stdout
     assert "tts_collapsed_output_rate:" in eval_result.stdout
+    assert "tts_asr_backend: debug_constant_blank_asr" in eval_result.stdout
+    assert "tts_asr_wer:" in eval_result.stdout
+    assert "tts_asr_cer:" in eval_result.stdout
+    assert "tts_mel_ssim:" in eval_result.stdout
+    assert "tts_waveform_pesq:" in eval_result.stdout
+    assert "tts_stoi:" in eval_result.stdout
+    assert "tts_estoi:" in eval_result.stdout
+    assert "tts_mcd:" in eval_result.stdout
     assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
     assert any(path.suffix == ".pt" for path in artifact_root.rglob("*"))
 
@@ -333,6 +342,7 @@ def test_tts_only_phasea_holdout_evaluation_uses_explicit_holdout_split(tmp_path
             "runtime=single_gpu",
             "trainer=smoke",
             "logging=disabled",
+            "+experiment.tts_intelligibility_backend=debug_constant_blank_asr",
             f"data.dataset_root={corpus_root}",
             f"experiment.checkpoint_path={checkpoint_path}",
             f"experiment.artifact_root={artifact_root}",

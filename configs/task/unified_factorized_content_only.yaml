@@ -1,0 +1,4 @@
+name: unified_factorized_content_only
+family: unified
+sharing_regime: factorized_content_only
+mode: train

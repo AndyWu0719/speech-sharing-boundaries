@@ -1,0 +1,10 @@
+name: unified_canonical_ablation
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 4
+resume_from_checkpoint: false
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 4

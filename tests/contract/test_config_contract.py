@@ -2,11 +2,21 @@ from pathlib import Path
 
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+import pytest
 
 from src.data.tokenizer import GraphemeTokenizer
+from src.tasks.asr_task import ASRTask
 from src.models.baselines.asr_ctc import ASRCTCModel
+from src.models.registry import get_model_spec
 from src.models.baselines.tts_mel import TTSMelModel
 from src.models.unified.shared_trunk import SharedTrunkModel
+from src.probe import run as run_probe_entrypoint
+from src.tasks.tts_task import TTSTask
+from src.tasks.registry import get_task_spec
+from src.tasks.runner import build_task_runner
+from src.tasks.unified_task import UnifiedTask
+from src.train import run as run_train_entrypoint
+from src.evaluate import run as run_evaluate_entrypoint
 
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
@@ -16,6 +26,43 @@ TASKS = [
     "unified_full_share",
     "unified_shared_trunk",
     "unified_factorized",
+]
+CANONICAL_MODEL_LEAVES = [
+    "unified_full_share_300m",
+    "unified_shared_trunk_300m",
+    "unified_factorized_content_only_300m",
+]
+CANONICAL_TASK_MODEL_PAIRS = [
+    ("unified_full_share", "unified_full_share_300m"),
+    ("unified_shared_trunk", "unified_shared_trunk_300m"),
+    ("unified_factorized_content_only", "unified_factorized_content_only_300m"),
+]
+RUNTIME_CONTRACTS = [
+    ("asr_only", "librispeech", "asr_ctc", None, ASRTask),
+    ("tts_only", "libritts", "tts_mel", None, TTSTask),
+    (
+        "unified_full_share",
+        "unified_librispeech_libritts",
+        "unified_full_share_300m",
+        "unified_canonical_ablation",
+        UnifiedTask,
+    ),
+    (
+        "unified_shared_trunk",
+        "unified_librispeech_libritts",
+        "unified_shared_trunk_300m",
+        "unified_canonical_ablation",
+        UnifiedTask,
+    ),
+    ("unified_shared_trunk", "unified_librispeech_libritts", "unified_shared_trunk", "unified_alternating", UnifiedTask),
+    ("unified_factorized", "unified_librispeech_libritts", "unified_factorized", "unified_alternating", UnifiedTask),
+    (
+        "unified_factorized_content_only",
+        "unified_librispeech_libritts",
+        "unified_factorized_content_only_300m",
+        "unified_canonical_ablation",
+        UnifiedTask,
+    ),
 ]
 
 
@@ -353,3 +400,66 @@ def test_single_gpu_runtime_fallback_is_available() -> None:
 
     assert cfg.runtime.cuda_visible_devices == "0"
     assert cfg.runtime.nproc_per_node == 1
+
+
+@pytest.mark.parametrize("model_name", CANONICAL_MODEL_LEAVES)
+def test_canonical_model_leaves_compose(model_name: str) -> None:
+    cfg = compose_config(f"model={model_name}")
+
+    assert cfg.model.name == model_name
+
+
+@pytest.mark.parametrize(("task_name", "model_name"), CANONICAL_TASK_MODEL_PAIRS)
+def test_canonical_task_and_model_leaves_compose(task_name: str, model_name: str) -> None:
+    cfg = compose_config(
+        f"task={task_name}",
+        "data=unified_librispeech_libritts",
+        f"model={model_name}",
+        "experiment=unified_canonical_ablation",
+    )
+
+    assert cfg.task.name == task_name
+    assert cfg.model.name == model_name
+    assert cfg.data.dataset_name == "unified_librispeech_libritts"
+    assert cfg.experiment.name == "unified_canonical_ablation"
+
+
+@pytest.mark.parametrize(
+    ("task_name", "data_name", "model_name", "experiment_name", "runner_type"),
+    RUNTIME_CONTRACTS,
+)
+def test_runtime_registry_and_preflight_path_for_supported_surfaces(
+    task_name: str,
+    data_name: str,
+    model_name: str,
+    experiment_name: str | None,
+    runner_type: type[object],
+) -> None:
+    overrides = [
+        f"task={task_name}",
+        f"data={data_name}",
+        f"model={model_name}",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "trainer.max_steps=0",
+        "experiment.dry_run=true",
+    ]
+    if experiment_name is not None:
+        overrides.append(f"experiment={experiment_name}")
+    cfg = compose_config(*overrides)
+
+    task_spec = get_task_spec(str(cfg.task.name))
+    model_spec = get_model_spec(str(cfg.model.name))
+    runner = build_task_runner(cfg)
+
+    assert task_spec.name == task_name
+    assert model_spec.name == model_name
+    assert isinstance(runner, runner_type)
+
+    train_summary = run_train_entrypoint(cfg)
+    evaluate_summary = run_evaluate_entrypoint(cfg)
+    probe_summary = run_probe_entrypoint(cfg)
+
+    for summary in (train_summary, evaluate_summary, probe_summary):
+        assert f"task: {task_name}" in summary
+        assert "status: dry_run" in summary

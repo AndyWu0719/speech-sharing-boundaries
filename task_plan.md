@@ -15,7 +15,7 @@ Reset the repository around a usable-regime-first unified ASR/TTS project:
 | Identify reusable versus blocking platform pieces | completed | Hydra/runtime/loaders/eval scaffolding are reusable; TTS inference and held-out speaker conditioning are not yet usable-regime ready. |
 | Write new reset plan and cleanup plan | completed | New source-of-truth reset design lives in `docs/plans/2026-03-11-usable-regime-reset-design.md`. |
 | Retarget active docs and metadata away from proxy-first framing | completed | README, PLAN, research/design/runbook docs, and project metadata were updated. |
-| Relabel older paper/proxy artifacts as exploratory | completed | Prior results remain preserved but are no longer presented as the mainline. |
+| Relabel older paper/proxy artifacts as legacy | completed | Prior results remain preserved but are no longer presented as the mainline. |
 | Add Phase A TTS inference/eval redesign with tests first | completed | Implemented baseline and shared-trunk free-running TTS evaluation, stable LibriTTS speaker IDs, usable-regime TTS metrics, and artifact saving. |
 | Add explicit Phase A holdout configs and checkpoint-backed `asr_only` held-out evaluation | completed | Batch U0 now has fixed Phase A data leaves plus checkpoint-backed held-out eval for all three planned runs. |
 
@@ -34,9 +34,11 @@ Reset the repository around a usable-regime-first unified ASR/TTS project:
 | Phase | Status | Notes |
 | --- | --- | --- |
 | Audit current active mainline against the requested ESPnet2-style reset | completed | Current docs still describe a usable-regime reset, but not the new ESPnet2-style baseline-first discipline or the tighter gates. |
-| Inspect current results, capacity, scripts, and outputs for cleanup planning | completed | Current models are extremely small (`126k` ASR, `284k` TTS, `210k` unified shared-trunk) and current launchers still foreground exploratory factorized batches. |
+| Inspect current results, capacity, scripts, and outputs for cleanup planning | completed | Current models are extremely small (`126k` ASR, `284k` TTS, `210k` unified shared-trunk) and current launchers still foreground legacy factorized batches. |
 | Check official ESPnet2 reference recipes for scale signals | completed | LibriSpeech ASR reference is a `116.15M` conformer with `50` epochs on `train_960`; LibriTTS FastSpeech2 uses `250k` updates and VITS uses `1M` iterations. |
 | Write new ESPnet2-style Phase A reset design and cleanup classification | completed | New source-of-truth design added at `docs/plans/2026-03-12-espnet2-phasea-reset-design.md`. |
 | Execute the planned Phase A reset in code, configs, docs, and launchers | completed | Added Phase A trainer and experiment leaves, upgraded default model capacities, added baseline resume support, and replaced the active batch launcher. |
-| Archive or relabel exploratory docs, scripts, outputs, and stale logs | completed | Exploratory material now lives under `docs/exploratory/`, `scripts/exploratory/`, and `outputs/exploratory/`; stale logs and `outputs/unified_ablation` were removed. |
+| Archive or relabel exploratory docs, scripts, outputs, and stale logs | completed | Legacy material now lives under `docs/legacy/`, `scripts/legacy/`, and `outputs/legacy/`; stale logs and `outputs/unified_ablation` were removed. |
 | Verify the implementation and assess launch readiness | completed | `pytest -q` passed, but the actual external LibriTTS `eval-heldout` split is still missing under the configured raw data root. |
+| Define the future `300M` canonical sharing family and implementation docs | completed | Added the canonical design, implementation plan, and Phase B doc alignment around `unified_factorized_content_only`. |
+| Prepare a clean implementation worktree with legacy cleanup | completed | Renamed archive paths to `legacy`, moved old small `full_share` and `factorized_share` implementations under `src/models/unified/legacy/`, synced local manifests into the worktree, and verified the implementation worktree with `89 passed`. |
