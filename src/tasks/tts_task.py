@@ -80,6 +80,14 @@ class TTSTask:
             raise ValueError("TTS training requires data.dataset_root to be set")
         split = self.cfg.data.get("split") if split_override is None else split_override
         holdout_manifest = self.cfg.data.get("holdout_manifest")
+        data_max_mel_frames = self.cfg.data.get("max_mel_frames")
+        model_max_speech_positions = self.cfg.model.get("max_speech_positions")
+        if data_max_mel_frames not in (None, "", "null") and model_max_speech_positions not in (None, "", "null"):
+            if int(data_max_mel_frames) > int(model_max_speech_positions):
+                raise ValueError(
+                    f"data.max_mel_frames={data_max_mel_frames} exceeds "
+                    f"model.max_speech_positions={model_max_speech_positions}"
+                )
         exclude_manifest = None
         if split_override is None and holdout_manifest not in (None, "", "null"):
             exclude_manifest = str(holdout_manifest)
@@ -92,6 +100,8 @@ class TTSTask:
             win_length=int(self.cfg.data.win_length),
             n_mels=int(self.cfg.data.n_mels),
             mel_backend=str(self.cfg.data.get("mel_backend", DEFAULT_TTS_MEL_BACKEND)),
+            max_mel_frames=None if data_max_mel_frames in (None, "", "null") else int(data_max_mel_frames),
+            overlength_policy=str(self.cfg.data.get("overlength_policy", "error")),
             reference_mode=str(self.cfg.data.get("reference_mode", "none")),
             exclude_manifest=exclude_manifest,
         )
@@ -176,6 +186,17 @@ class TTSTask:
             "optimizer_state_dict": optimizer.state_dict(),
         }
 
+    def _validate_batch_frame_budget(self, batch) -> None:
+        model_max_speech_positions = self.cfg.model.get("max_speech_positions")
+        if model_max_speech_positions in (None, "", "null"):
+            return
+        batch_frames = int(batch.mel.shape[1])
+        if batch_frames > int(model_max_speech_positions):
+            raise ValueError(
+                f"TTS batch mel length {batch_frames} exceeds model.max_speech_positions={model_max_speech_positions}. "
+                "Increase the repaired TTS frame budget or lower data.max_mel_frames before launching training."
+            )
+
     def _maybe_save_checkpoint(
         self,
         model: nn.Module,
@@ -235,6 +256,7 @@ class TTSTask:
         for step_index, batch in zip(range(max_steps), cycle(self.build_dataloader()), strict=False):
             completed_steps = resumed_steps + step_index + 1
             batch = _move_tts_batch(batch, device)
+            self._validate_batch_frame_budget(batch)
             optimizer.zero_grad()
             output = model(
                 text_tokens=batch.text_tokens,
@@ -328,6 +350,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         for collated in _limit_batches(task.build_eval_dataloader(), max_eval_batches):
             assert isinstance(collated, TTSCollatorOutput)
             batch = _move_tts_batch(collated.batch, device)
+            task._validate_batch_frame_budget(batch)
             teacher_output = model(
                 text_tokens=batch.text_tokens,
                 text_lens=batch.text_lens,

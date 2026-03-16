@@ -53,6 +53,8 @@ The next milestone is TTS repair, not canonical Phase B comparison. The repair s
 
 The U1 repair target stays in the practical small-model range, roughly `100M` to `180M` parameters. It uses a SpeechT5-inspired transformer text-to-mel path with stronger speaker conditioning, decoder-side acoustic modeling, and postnet refinement. ASR is a regression guard only in this milestone, not a co-primary optimization target.
 
+The repair data leaves now carry an explicit frame budget via `data.max_mel_frames`, aligned with `model.max_speech_positions`. By default they deterministically filter overlength samples rather than letting training fail deep inside the decoder. If someone overrides the model frame budget without updating the data budget, `TTSTask` now fails immediately with a clear config error before the model forward.
+
 Promotion gates for the first repaired `tts_only` baseline:
 
 - `tts_asr_wer <= 0.6`

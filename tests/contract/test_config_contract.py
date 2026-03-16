@@ -109,7 +109,10 @@ def test_tts_repair_leaves_compose_with_tts_task() -> None:
     assert cfg.data.dataset_name == "libritts_repair"
     assert cfg.data.sample_rate_hz == 22050
     assert cfg.data.mel_backend == "hifigan_v3_ljspeech"
+    assert cfg.data.max_mel_frames == cfg.model.max_speech_positions
+    assert cfg.data.overlength_policy == "filter"
     assert cfg.model.name == "tts_speecht5_repair"
+    assert cfg.model.max_speech_positions >= 2304
     assert cfg.experiment.tts_waveform_backend == "hifigan_v3_ljspeech"
 
 

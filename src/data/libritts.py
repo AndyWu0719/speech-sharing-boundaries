@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Iterable
 
@@ -41,6 +42,8 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         win_length: int = 1024,
         n_mels: int = 80,
         mel_backend: str = "default",
+        max_mel_frames: int | None = None,
+        overlength_policy: str = "error",
         reference_mode: str = "none",
         max_speakers: int | None = None,
         exclude_manifest: str | Path | None = None,
@@ -49,11 +52,20 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.split = split
         self.splits = self._normalize_splits(split)
         self.sample_rate_hz = sample_rate_hz
+        self.n_fft = n_fft
+        self.hop_length = hop_length
+        self.win_length = win_length
+        self.n_mels = n_mels
         self.mel_backend = mel_backend
+        self.max_mel_frames = max_mel_frames
+        self.overlength_policy = overlength_policy
         self.reference_mode = reference_mode
         self.max_speakers = max_speakers
         self.exclude_utterance_ids = self._load_excluded_utterance_ids(exclude_manifest)
         self._chapter_manifest_cache: dict[Path, dict[str, str]] = {}
+        self.filtered_overlength_count = 0
+        if self.overlength_policy not in {"error", "filter"}:
+            raise ValueError(f"Unsupported LibriTTS overlength_policy: {self.overlength_policy}")
         if mel_backend == "default":
             self.mel_transform = torchaudio.transforms.MelSpectrogram(
                 sample_rate=sample_rate_hz,
@@ -137,6 +149,44 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self._chapter_manifest_cache[manifest_path] = transcripts
         return transcripts
 
+    def _estimate_mel_frames(self, audio_path: Path) -> int:
+        info = torchaudio.info(str(audio_path))
+        resampled_samples = math.ceil(info.num_frames * self.sample_rate_hz / info.sample_rate)
+        if self.mel_backend == "hifigan_v3_ljspeech":
+            if resampled_samples <= self.win_length:
+                return 1
+            return 1 + (resampled_samples - self.win_length) // self.hop_length
+        return 1 + resampled_samples // self.hop_length
+
+    def _exact_mel_frames(self, audio_path: Path) -> int:
+        audio, sample_rate_hz = torchaudio.load(audio_path)
+        audio = audio.mean(dim=0)
+        if sample_rate_hz != self.sample_rate_hz:
+            audio = torchaudio.functional.resample(audio, sample_rate_hz, self.sample_rate_hz)
+        if self.mel_backend == "hifigan_v3_ljspeech":
+            mel = self.mel_transform(audio.unsqueeze(0)).squeeze(0).transpose(0, 1)
+        else:
+            mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
+        return int(mel.shape[0])
+
+    def _keep_audio_path(self, audio_path: Path) -> bool:
+        if self.max_mel_frames is None:
+            return True
+        estimated_frames = self._estimate_mel_frames(audio_path)
+        if estimated_frames < self.max_mel_frames - 16:
+            return True
+        exact_frames = self._exact_mel_frames(audio_path)
+        if exact_frames <= self.max_mel_frames:
+            return True
+        if self.overlength_policy == "filter":
+            self.filtered_overlength_count += 1
+            return False
+        raise ValueError(
+            f"LibriTTS sample {audio_path} produces {exact_frames} mel frames, exceeding "
+            f"max_mel_frames={self.max_mel_frames} for mel_backend={self.mel_backend}. "
+            "Increase model.max_speech_positions or set data.overlength_policy=filter."
+        )
+
     def _scan_items(self) -> list[tuple[str, Path, str]]:
         items: list[tuple[str, Path, str]] = []
         for split_name in self.splits:
@@ -146,6 +196,8 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             for audio_path in sorted(list(split_root.rglob("*.wav")) + list(split_root.rglob("*.flac"))):
                 utterance_id = audio_path.stem
                 if utterance_id in self.exclude_utterance_ids:
+                    continue
+                if not self._keep_audio_path(audio_path):
                     continue
                 transcript_path = audio_path.with_name(f"{utterance_id}.normalized.txt")
                 if not transcript_path.exists():

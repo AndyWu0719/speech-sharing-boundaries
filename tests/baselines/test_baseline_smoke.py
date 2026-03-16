@@ -372,6 +372,7 @@ def test_tts_only_repair_train_and_evaluate_smoke_run(tmp_path: Path) -> None:
         "model.num_speakers=64",
         "model.max_text_positions=128",
         "model.max_speech_positions=256",
+        "data.max_mel_frames=256",
     ]
 
     train_result = subprocess.run(

@@ -9,4 +9,6 @@ hop_length: 256
 win_length: 1024
 n_mels: 80
 mel_backend: hifigan_v3_ljspeech
+max_mel_frames: 2560
+overlength_policy: filter
 reference_mode: none
