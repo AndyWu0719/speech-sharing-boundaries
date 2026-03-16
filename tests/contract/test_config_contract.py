@@ -132,6 +132,39 @@ def test_tts_repair_model_builds_and_targets_u1_parameter_band() -> None:
     assert get_model_spec("tts_speecht5_repair").family == "tts_only"
 
 
+def test_tts_repair_u2_leaves_compose_with_tts_task() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair",
+        "model=tts_speecht5_repair_u2",
+        "experiment=phasea_tts_repair_u2_eval",
+    )
+
+    assert cfg.data.dataset_name == "libritts_repair"
+    assert cfg.model.name == "tts_speecht5_repair_u2"
+    assert cfg.model.reduction_factor == 2
+    assert cfg.model.stop_threshold == pytest.approx(0.5)
+    assert cfg.model.stop_loss_weight > 0.0
+    assert cfg.model.max_speech_positions == cfg.data.max_mel_frames
+    assert cfg.experiment.tts_waveform_backend == "hifigan_v3_ljspeech"
+
+
+def test_tts_repair_u2_model_builds_and_targets_parameter_band() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair",
+        "model=tts_speecht5_repair_u2",
+        "experiment=phasea_tts_repair_u2",
+    )
+
+    model = TTSTask(cfg).build_model()
+    parameter_count = sum(parameter.numel() for parameter in model.parameters())
+
+    assert model.__class__.__name__ == "TTSSpeechT5RepairU2Model"
+    assert 100_000_000 <= parameter_count <= 180_000_000
+    assert get_model_spec("tts_speecht5_repair_u2").family == "tts_only"
+
+
 def test_phasea_data_and_experiment_leaves_compose() -> None:
     tts_cfg = compose_config("task=tts_only", "data=libritts_phasea_clean100_holdout", "model=tts_mel", "experiment=phasea_eval")
     assert tts_cfg.data.eval_split == "eval-heldout"

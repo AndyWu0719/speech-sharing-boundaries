@@ -21,6 +21,7 @@ from src.evaluation.tts_metrics import (
     compute_finite_output_rate,
     compute_mel_l1,
     compute_non_silent_rate,
+    prefix_tts_summary_keys,
     save_tts_artifacts,
     summarize_generated_tts_outputs,
     trim_reference_mels,
@@ -28,6 +29,7 @@ from src.evaluation.tts_metrics import (
 )
 from src.models.baselines.tts_mel import TTSMelModel
 from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
+from src.models.baselines.tts_speecht5_repair_u2 import TTSSpeechT5RepairU2Model
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -156,6 +158,23 @@ class TTSTask:
                 max_speech_positions=int(self.cfg.model.max_speech_positions),
                 dropout=float(self.cfg.model.get("dropout", 0.1)),
             )
+        if model_name == "tts_speecht5_repair_u2":
+            return TTSSpeechT5RepairU2Model(
+                vocab_size=self.tokenizer.vocab_size,
+                n_mels=int(self.cfg.model.n_mels),
+                d_model=int(self.cfg.model.d_model),
+                ffn_dim=int(self.cfg.model.ffn_dim),
+                num_heads=int(self.cfg.model.num_heads),
+                encoder_layers=int(self.cfg.model.encoder_layers),
+                decoder_layers=int(self.cfg.model.decoder_layers),
+                num_speakers=int(self.cfg.model.num_speakers),
+                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+                max_text_positions=int(self.cfg.model.max_text_positions),
+                max_speech_positions=int(self.cfg.model.max_speech_positions),
+                reduction_factor=int(self.cfg.model.get("reduction_factor", 2)),
+                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
+                dropout=float(self.cfg.model.get("dropout", 0.1)),
+            )
         raise ValueError(f"Unsupported TTS model: {model_name}")
 
     def _length_loss(self, output: dict[str, torch.Tensor], mel_lens: torch.Tensor) -> torch.Tensor:
@@ -168,6 +187,18 @@ class TTSTask:
         mask = torch.arange(max_frames, device=prediction.device).unsqueeze(0) < mel_lens.unsqueeze(1)
         expanded_mask = mask.unsqueeze(-1).expand_as(prediction)
         return torch.abs(prediction - target).mul(expanded_mask).sum() / expanded_mask.sum().clamp_min(1)
+
+    def _stop_loss(self, output: dict[str, torch.Tensor], mel_lens: torch.Tensor) -> torch.Tensor:
+        stop_logits = output.get("stop_logits")
+        if stop_logits is None:
+            return torch.zeros((), device=mel_lens.device)
+        reduction_factor = int(self.cfg.model.get("reduction_factor", 1))
+        decoder_step_lens = torch.div(mel_lens + reduction_factor - 1, reduction_factor, rounding_mode="floor")
+        step_positions = torch.arange(stop_logits.shape[1], device=stop_logits.device).unsqueeze(0)
+        valid_mask = step_positions < decoder_step_lens.unsqueeze(1)
+        stop_targets = (step_positions == (decoder_step_lens - 1).unsqueeze(1)).float()
+        loss = F.binary_cross_entropy_with_logits(stop_logits, stop_targets, reduction="none")
+        return loss.mul(valid_mask).sum() / valid_mask.sum().clamp_min(1)
 
     def _checkpoint_payload(
         self,
@@ -250,6 +281,7 @@ class TTSTask:
         )
         reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
         length_loss_weight = float(self.cfg.model.get("length_loss_weight", 0.05))
+        stop_loss_weight = float(self.cfg.model.get("stop_loss_weight", 0.0))
 
         last_loss = 0.0
         completed_steps = resumed_steps
@@ -268,8 +300,17 @@ class TTSTask:
                 mel=batch.mel,
             )
             mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
-            length_loss = self._length_loss(output, batch.mel_lens)
-            total_loss = mel_loss_tensor + length_loss * length_loss_weight
+            length_loss = (
+                self._length_loss(output, batch.mel_lens)
+                if length_loss_weight > 0.0
+                else torch.zeros((), device=device)
+            )
+            stop_loss = (
+                self._stop_loss(output, batch.mel_lens)
+                if stop_loss_weight > 0.0
+                else torch.zeros((), device=device)
+            )
+            total_loss = mel_loss_tensor + length_loss * length_loss_weight + stop_loss * stop_loss_weight
             total_loss.backward()
             optimizer.step()
             last_loss = float(total_loss.item())
@@ -279,6 +320,7 @@ class TTSTask:
                     "loss": last_loss,
                     "mel_loss": float(mel_loss_tensor.item()),
                     "length_loss": float(length_loss.item()),
+                    "stop_loss": float(stop_loss.item()),
                     "learning_rate": optimizer.param_groups[0]["lr"],
                     "mel_frames": int(batch.mel_lens.max().item()),
                 },
@@ -340,6 +382,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     tts_mel_total = 0.0
     tts_batches = 0
     all_trimmed_mels: list[torch.Tensor] = []
+    teacher_forced_trimmed_mels: list[torch.Tensor] = []
     all_reference_mels: list[torch.Tensor] = []
     all_utterance_ids: list[str] = []
     references: list[str] = []
@@ -361,6 +404,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
                 mel=batch.mel,
             )
             tts_mel_total += compute_mel_l1(teacher_output["mel"], batch.mel, batch.mel_lens)
+            teacher_forced_trimmed_mels.extend(trim_reference_mels(teacher_output["mel"], batch.mel_lens.detach().cpu()))
 
             generated_output = model.generate(
                 text_tokens=batch.text_tokens,
@@ -394,6 +438,19 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         waveform_backend_name=waveform_backend_name,
         limit=artifact_limit,
     )
+    teacher_forced_summary = summarize_generated_tts_outputs(
+        predicted_mels=teacher_forced_trimmed_mels,
+        reference_mels=all_reference_mels,
+        references=references,
+        sample_rate_hz=int(cfg.data.sample_rate_hz),
+        n_fft=int(cfg.data.n_fft),
+        hop_length=int(cfg.data.hop_length),
+        win_length=int(cfg.data.win_length),
+        n_mels=int(cfg.data.n_mels),
+        mel_backend_name=mel_backend_name,
+        waveform_backend_name=waveform_backend_name,
+        asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+    )
     generated_summary = summarize_generated_tts_outputs(
         predicted_mels=all_trimmed_mels,
         reference_mels=all_reference_mels,
@@ -414,12 +471,19 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
         "tts_eval_batches": float(tts_batches),
         "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
+        "teacher_forced_tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
         "tts_finite_output_rate": compute_finite_output_rate(all_trimmed_mels),
         "tts_non_silent_rate": compute_non_silent_rate(all_trimmed_mels),
         "tts_duration_ratio_median": compute_duration_ratio_median(predicted_stack, reference_stack),
         "tts_collapsed_output_rate": compute_collapsed_output_rate(all_trimmed_mels),
+        "free_running_tts_finite_output_rate": compute_finite_output_rate(all_trimmed_mels),
+        "free_running_tts_non_silent_rate": compute_non_silent_rate(all_trimmed_mels),
+        "free_running_tts_duration_ratio_median": compute_duration_ratio_median(predicted_stack, reference_stack),
+        "free_running_tts_collapsed_output_rate": compute_collapsed_output_rate(all_trimmed_mels),
         "tts_artifact_count": float(artifact_count),
         "tts_artifact_root": str(artifact_root),
     }
+    summary.update({key: value for key, value in prefix_tts_summary_keys(teacher_forced_summary, "teacher_forced").items() if isinstance(value, (float, str))})
+    summary.update({key: value for key, value in prefix_tts_summary_keys(generated_summary, "free_running").items() if isinstance(value, (float, str))})
     summary.update({key: value for key, value in generated_summary.items() if isinstance(value, (float, str))})
     return summary

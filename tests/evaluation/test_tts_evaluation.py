@@ -106,6 +106,7 @@ def test_run_tts_repair_evaluation_uses_hifigan_waveform_backend(monkeypatch, tm
         "model.num_speakers=64",
         "model.max_text_positions=128",
         "model.max_speech_positions=256",
+        "data.max_mel_frames=256",
         f"data.dataset_root={corpus_root}",
         "data.split=train-clean-100",
         f"experiment.checkpoint_path={checkpoint_path}",
@@ -149,3 +150,72 @@ def test_run_tts_repair_evaluation_uses_hifigan_waveform_backend(monkeypatch, tm
     assert "tts_stoi" in summary
     assert "tts_estoi" in summary
     assert "tts_mcd" in summary
+
+
+def test_run_tts_repair_u2_evaluation_reports_teacher_forced_and_free_running_metrics(
+    monkeypatch, tmp_path: Path
+) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_repair_u2_eval.pt"
+    artifact_root = tmp_path / "tts_repair_u2_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair",
+        "model=tts_speecht5_repair_u2",
+        "experiment=phasea_tts_repair_u2_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=2",
+        "data.num_workers=0",
+        "model.d_model=64",
+        "model.ffn_dim=256",
+        "model.num_heads=4",
+        "model.encoder_layers=2",
+        "model.decoder_layers=2",
+        "model.speaker_embedding_dim=32",
+        "model.num_speakers=64",
+        "model.max_text_positions=128",
+        "model.max_speech_positions=256",
+        "data.max_mel_frames=256",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+        "experiment.tts_waveform_backend=griffin_lim",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    transcriptions = iter(
+        [
+            ["shared content", "private acoustics"],
+            ["", ""],
+        ]
+    )
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
+        lambda waveforms, sample_rate_hz, backend_name: next(transcriptions),
+    )
+
+    summary = run_tts_evaluation(cfg)
+
+    assert summary["status"] == "completed"
+    assert "teacher_forced_tts_asr_wer" in summary
+    assert "teacher_forced_tts_asr_cer" in summary
+    assert "free_running_tts_asr_wer" in summary
+    assert "free_running_tts_asr_cer" in summary
+    assert summary["teacher_forced_tts_asr_wer"] < summary["free_running_tts_asr_wer"]
+    assert summary["teacher_forced_tts_waveform_backend"] == "griffin_lim"
+    assert summary["free_running_tts_waveform_backend"] == "griffin_lim"

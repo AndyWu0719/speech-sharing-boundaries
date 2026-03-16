@@ -61,6 +61,20 @@ Promotion gates for the first repaired `tts_only` baseline:
 - `tts_asr_cer <= 0.6`
 - improved `tts_stoi`, `tts_estoi`, and `tts_waveform_pesq` relative to the current `tts_mel` baseline
 
+## U2 TTS Repair Track
+
+U1 stays intact as the stable-training reference row. U2 is the next `tts_only` repair row focused on free-running generation control rather than scale:
+
+- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair_u2`, `trainer=phasea_tts`, `experiment=phasea_tts_repair_u2`
+- eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair`, `model=tts_speecht5_repair_u2`, `experiment=phasea_tts_repair_u2_eval`
+
+U2 keeps the practical `100M` to `180M` model-size target and changes generation semantics explicitly:
+
+- free-running decode is controlled by a stop-token head plus a reduction factor, not by the old pooled length predictor
+- default `reduction_factor=2`
+- decode stops on predicted stop probability with the usual frame-budget safety cap from `model.max_speech_positions`
+- `reference_mode=none` remains the default milestone setting to avoid target leakage
+
 ## Official Phase A Launcher
 
 ```bash
@@ -113,6 +127,13 @@ TTS evaluation keeps the existing mel-space and usability checks, and now separa
 - intelligibility: `tts_asr_backend`, `tts_asr_wer`, `tts_asr_cer`
 - objective waveform metrics: `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, `tts_mcd`
 
+For repaired TTS rows, the eval summary also exposes explicit teacher-forced vs free-running diagnostics:
+
+- `teacher_forced_tts_mel_l1`
+- `teacher_forced_tts_asr_wer`, `teacher_forced_tts_asr_cer`
+- `free_running_tts_asr_wer`, `free_running_tts_asr_cer`
+- teacher-forced and free-running waveform/mel metrics with the same `teacher_forced_...` and `free_running_...` prefixes
+
 The default intelligibility backend is the fixed torchaudio bundle `torchaudio_wav2vec2_asr_base_960h`. In local smoke tests, a debug backend override is used to avoid external model downloads; that is a test-only shortcut, not the default research backend.
 
 Signal domains:
@@ -121,10 +142,12 @@ Signal domains:
 - `tts_asr_wer` and `tts_asr_cer` are computed on ASR transcripts from synthesized evaluation audio
 - `tts_waveform_pesq`, `tts_stoi`, `tts_estoi`, and `tts_mcd` are computed on the selected synthesized waveform backend; `tts_mcd` uses DTW-aligned MFCC sequences on those waveforms
 
+When using the explicit repaired-TTS diagnostics, treat the unprefixed `tts_*` intelligibility and waveform metrics as the free-running aliases for backward compatibility, and use the prefixed metrics for generation-gap analysis.
+
 Waveform backend policy:
 
 - the legacy/default eval surface still uses `experiment.tts_waveform_backend=griffin_lim`
-- the repaired TTS eval surface uses `experiment=phasea_tts_repair_eval`, which sets `tts_waveform_backend=hifigan_v3_ljspeech`
+- the repaired TTS eval surfaces use `experiment=phasea_tts_repair_eval` or `experiment=phasea_tts_repair_u2_eval`, both of which set `tts_waveform_backend=hifigan_v3_ljspeech`
 - repaired TTS waveform metrics are computed on frozen-vocoder waveforms from that HiFi-GAN bundle
 - Griffin-Lim remains available as a fallback/debug path
 

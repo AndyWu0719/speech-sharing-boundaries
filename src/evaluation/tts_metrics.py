@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import importlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -223,6 +224,9 @@ def log_mel_to_waveform(
         n_mels=n_mels,
     )
     mel = log_mel.transpose(0, 1).exp().clamp_min(1.0e-5).cpu()
+    min_griffin_lim_frames = max(5, math.ceil(win_length / hop_length) + 1)
+    if mel.shape[-1] < min_griffin_lim_frames:
+        mel = torch.nn.functional.pad(mel, (0, min_griffin_lim_frames - mel.shape[-1]), mode="replicate")
     inverse_mel = torchaudio.transforms.InverseMelScale(
         n_stft=n_fft // 2 + 1,
         n_mels=n_mels,
@@ -276,6 +280,10 @@ def summarize_tts_intelligibility(references: list[str], hypotheses: list[str], 
         "tts_asr_wer": compute_wer(normalized_references, normalized_hypotheses),
         "tts_asr_cer": compute_cer(normalized_references, normalized_hypotheses),
     }
+
+
+def prefix_tts_summary_keys(summary: dict[str, object], prefix: str) -> dict[str, object]:
+    return {f"{prefix}_{key}": value for key, value in summary.items()}
 
 
 def _decode_torchaudio_ctc_tokens(token_ids: list[int], labels: tuple[str, ...]) -> str:

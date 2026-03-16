@@ -16,6 +16,11 @@ MODEL_SPECS = {
         "tts_only",
         "U1 TTS repair baseline with SpeechT5-style transformer text-to-mel decoding.",
     ),
+    "tts_speecht5_repair_u2": ModelSpec(
+        "tts_speecht5_repair_u2",
+        "tts_only",
+        "U2 TTS repair baseline with stop-token-controlled AR decoding and reduction-factor generation.",
+    ),
     "unified_full_share": ModelSpec("unified_full_share", "unified", "Single shared latent/state."),
     "unified_full_share_300m": ModelSpec(
         "unified_full_share_300m",

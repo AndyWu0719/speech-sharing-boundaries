@@ -119,3 +119,13 @@ Promotion gates for the first repaired `tts_only` run:
 - `tts_asr_wer <= 0.6`
 - `tts_asr_cer <= 0.6`
 - improved `tts_stoi`, `tts_estoi`, and `tts_waveform_pesq` relative to `tts_mel`
+
+## U2 TTS Repair Baseline
+
+- preserve U1 as the stable-training comparison row; do not mutate it in place
+- the second repair milestone is a separate `tts_only` row: `model=tts_speecht5_repair_u2`
+- keep the same practical `100M` to `180M` target band unless new evidence justifies a larger model
+- fix the primary diagnosed mismatch by changing generation control, not by changing ASR or jumping to unified
+- use a stop-token head plus configurable reduction factor for free-running decode
+- keep any length-related signal secondary; it must not be the main inference controller
+- eval must report teacher-forced vs free-running intelligibility separately so generation-gap diagnosis is explicit

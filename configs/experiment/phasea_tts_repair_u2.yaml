@@ -1,0 +1,13 @@
+name: phasea_tts_repair_u2
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 16
+tts_waveform_backend: hifigan_v3_ljspeech
+resume_from_checkpoint: false
+readout_steps: [20000, 40000, 60000, 80000, 100000]
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 8
+asr_decode_examples: 16

@@ -133,3 +133,20 @@ def test_render_mels_to_waveforms_supports_hifigan_backend(monkeypatch) -> None:
 
     assert len(waveforms) == 1
     assert tuple(waveforms[0].shape) == (1, 512)
+
+
+def test_render_mels_to_waveforms_with_griffin_lim_handles_short_mels() -> None:
+    waveforms = render_mels_to_waveforms(
+        [torch.zeros(1, 80)],
+        sample_rate_hz=22_050,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="hifigan_v3_ljspeech",
+        waveform_backend_name="griffin_lim",
+    )
+
+    assert len(waveforms) == 1
+    assert waveforms[0].shape[0] == 1
+    assert waveforms[0].shape[1] > 0
