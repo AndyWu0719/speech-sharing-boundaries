@@ -1,0 +1,15 @@
+dataset_name: libritts_repair_u3
+dataset_root: null
+split: train-clean-100
+sample_rate_hz: 16000
+batch_size: 2
+num_workers: 0
+n_fft: 1024
+hop_length: 256
+win_length: 1024
+n_mels: 80
+mel_backend: speecht5_tts
+max_mel_frames: 2560
+overlength_policy: filter
+reference_mode: same_speaker_audio
+reference_splits: [train-clean-100]

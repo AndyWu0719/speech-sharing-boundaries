@@ -67,6 +67,7 @@ def _make_tts_batch(batch_size: int = 2, n_mels: int = 80) -> TTSBatch:
         mel_lens=torch.tensor([20, 16], dtype=torch.long),
         speaker_id=torch.tensor([1, 2], dtype=torch.long),
         ref_mel=torch.randn(batch_size, 6, n_mels),
+        ref_mel_lens=torch.tensor([6, 6], dtype=torch.long),
     )
 
 

@@ -25,11 +25,17 @@ class TTSBatch:
     mel_lens: Tensor
     speaker_id: Tensor
     ref_audio: Tensor | None = None
+    ref_audio_lens: Tensor | None = None
     ref_mel: Tensor | None = None
+    ref_mel_lens: Tensor | None = None
 
     def __post_init__(self) -> None:
         if self.ref_audio is not None and self.ref_mel is not None:
             raise ValueError("exactly one of ref_audio or ref_mel may be provided")
+        if self.ref_audio is not None and self.ref_audio_lens is None:
+            raise ValueError("ref_audio_lens must be provided when ref_audio is present")
+        if self.ref_mel is not None and self.ref_mel_lens is None:
+            raise ValueError("ref_mel_lens must be provided when ref_mel is present")
 
 
 @dataclass(slots=True)

@@ -79,9 +79,12 @@ class TTSMelModel(nn.Module):
         mel_lens: torch.Tensor | None,
         speaker_id: torch.Tensor,
         ref_audio: torch.Tensor | None = None,
+        ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
+        ref_mel_lens: torch.Tensor | None = None,
         mel: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
+        del ref_audio_lens, ref_mel_lens, mel
         embedded = self.text_embedding(text_tokens)
         encoded, _ = self.text_encoder(embedded)
         condition = self._condition(speaker_id, ref_audio=ref_audio, ref_mel=ref_mel)
@@ -106,9 +109,12 @@ class TTSMelModel(nn.Module):
         text_lens: torch.Tensor,
         speaker_id: torch.Tensor,
         ref_audio: torch.Tensor | None = None,
+        ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
+        ref_mel_lens: torch.Tensor | None = None,
         max_frames: int | None = None,
     ) -> dict[str, torch.Tensor]:
+        del ref_audio_lens, ref_mel_lens
         embedded = self.text_embedding(text_tokens)
         encoded, _ = self.text_encoder(embedded)
         condition = self._condition(speaker_id, ref_audio=ref_audio, ref_mel=ref_mel)

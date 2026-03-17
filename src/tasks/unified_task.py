@@ -254,7 +254,9 @@ def _move_asr_metadata(metadata: ASRBatchMetadata, device: torch.device) -> ASRB
 
 def _move_tts_batch(batch: TTSBatch, device: torch.device) -> TTSBatch:
     ref_audio = None if batch.ref_audio is None else batch.ref_audio.to(device)
+    ref_audio_lens = None if batch.ref_audio_lens is None else batch.ref_audio_lens.to(device)
     ref_mel = None if batch.ref_mel is None else batch.ref_mel.to(device)
+    ref_mel_lens = None if batch.ref_mel_lens is None else batch.ref_mel_lens.to(device)
     return TTSBatch(
         text_tokens=batch.text_tokens.to(device),
         text_lens=batch.text_lens.to(device),
@@ -262,7 +264,9 @@ def _move_tts_batch(batch: TTSBatch, device: torch.device) -> TTSBatch:
         mel_lens=batch.mel_lens.to(device),
         speaker_id=batch.speaker_id.to(device),
         ref_audio=ref_audio,
+        ref_audio_lens=ref_audio_lens,
         ref_mel=ref_mel,
+        ref_mel_lens=ref_mel_lens,
     )
 
 
@@ -312,6 +316,7 @@ class UnifiedTask:
             win_length=int(self.cfg.data.tts.win_length),
             n_mels=int(self.cfg.data.tts.n_mels),
             reference_mode=str(self.cfg.data.tts.get("reference_mode", "none")),
+            reference_splits=self.cfg.data.tts.get("reference_splits"),
             max_speakers=None if self.cfg.data.tts.get("max_speakers") is None else int(self.cfg.data.tts.max_speakers),
             exclude_manifest=exclude_manifest,
         )

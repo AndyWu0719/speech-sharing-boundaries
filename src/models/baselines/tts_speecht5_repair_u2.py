@@ -240,9 +240,12 @@ class TTSSpeechT5RepairU2Model(nn.Module):
         mel_lens: torch.Tensor | None,
         speaker_id: torch.Tensor,
         ref_audio: torch.Tensor | None = None,
+        ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
+        ref_mel_lens: torch.Tensor | None = None,
         mel: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
+        del ref_audio_lens, ref_mel_lens
         if mel is None or mel_lens is None:
             raise ValueError("TTSSpeechT5RepairU2Model forward requires mel and mel_lens for teacher forcing")
         memory_states, speaker_condition, text_padding_mask = self._encode_text(
@@ -271,9 +274,12 @@ class TTSSpeechT5RepairU2Model(nn.Module):
         text_lens: torch.Tensor,
         speaker_id: torch.Tensor,
         ref_audio: torch.Tensor | None = None,
+        ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
+        ref_mel_lens: torch.Tensor | None = None,
         max_frames: int | None = None,
     ) -> dict[str, torch.Tensor]:
+        del ref_audio_lens, ref_mel_lens
         memory_states, speaker_condition, text_padding_mask = self._encode_text(
             text_tokens=text_tokens,
             text_lens=text_lens,

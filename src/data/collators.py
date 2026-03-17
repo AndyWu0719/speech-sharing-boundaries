@@ -87,15 +87,17 @@ def collate_tts_with_metadata(items: list[object], tokenizer: GraphemeTokenizer)
     ref_audio_values = [item.ref_audio for item in items]
     ref_mel_values = [item.ref_mel for item in items]
     ref_audio = None
+    ref_audio_lens = None
     ref_mel = None
+    ref_mel_lens = None
     if any(value is not None for value in ref_audio_values):
         if any(value is not None for value in ref_mel_values):
             raise ValueError("TTSCollator does not support mixing ref_audio and ref_mel within one batch")
-        ref_audio, _ = _pad_1d_tensors([value.float() for value in ref_audio_values if value is not None])
+        ref_audio, ref_audio_lens = _pad_1d_tensors([value.float() for value in ref_audio_values if value is not None])
     if any(value is not None for value in ref_mel_values):
         if any(value is not None for value in ref_audio_values):
             raise ValueError("TTSCollator does not support mixing ref_audio and ref_mel within one batch")
-        ref_mel, _ = _pad_2d_tensors([value.float() for value in ref_mel_values if value is not None])
+        ref_mel, ref_mel_lens = _pad_2d_tensors([value.float() for value in ref_mel_values if value is not None])
 
     batch = TTSBatch(
         text_tokens=text_tokens.long(),
@@ -104,7 +106,9 @@ def collate_tts_with_metadata(items: list[object], tokenizer: GraphemeTokenizer)
         mel_lens=mel_lens,
         speaker_id=speaker_id,
         ref_audio=ref_audio,
+        ref_audio_lens=ref_audio_lens,
         ref_mel=ref_mel,
+        ref_mel_lens=ref_mel_lens,
     )
     metadata = TTSBatchMetadata(
         speaker_id=speaker_id,

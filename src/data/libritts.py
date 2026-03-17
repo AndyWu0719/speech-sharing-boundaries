@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 from typing import Iterable
+from functools import lru_cache
 
 import torch
 import torchaudio
@@ -18,6 +19,18 @@ def _load_hifigan_v3_ljspeech_mel_transform():
         ) from error
 
     return prototype_pipelines.HIFIGAN_VOCODER_V3_LJSPEECH.get_mel_transform()
+
+
+@lru_cache(maxsize=1)
+def _load_speecht5_tts_feature_extractor():
+    try:
+        from transformers import SpeechT5Processor
+    except ImportError as error:  # pragma: no cover - depends on transformers install
+        raise RuntimeError(
+            "LibriTTS mel backend 'speecht5_tts' requires transformers in conda env 'unified-asr-tts'."
+        ) from error
+
+    return SpeechT5Processor.from_pretrained("microsoft/speecht5_tts").feature_extractor
 
 
 @dataclass(frozen=True)
@@ -45,6 +58,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         max_mel_frames: int | None = None,
         overlength_policy: str = "error",
         reference_mode: str = "none",
+        reference_splits: str | Iterable[str] | None = None,
         max_speakers: int | None = None,
         exclude_manifest: str | Path | None = None,
     ) -> None:
@@ -60,6 +74,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.max_mel_frames = max_mel_frames
         self.overlength_policy = overlength_policy
         self.reference_mode = reference_mode
+        self.reference_splits = self._normalize_splits(reference_splits) if reference_splits is not None else self.splits
         self.max_speakers = max_speakers
         self.exclude_utterance_ids = self._load_excluded_utterance_ids(exclude_manifest)
         self._chapter_manifest_cache: dict[Path, dict[str, str]] = {}
@@ -95,16 +110,36 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
                     f"{expected}, but received {actual}"
                 )
             self.mel_transform = _load_hifigan_v3_ljspeech_mel_transform()
+        elif mel_backend == "speecht5_tts":
+            expected = {
+                "sample_rate_hz": 16_000,
+                "n_mels": 80,
+            }
+            actual = {
+                "sample_rate_hz": sample_rate_hz,
+                "n_mels": n_mels,
+            }
+            if actual != expected:
+                raise ValueError(
+                    "LibriTTSDataset mel backend 'speecht5_tts' requires "
+                    f"{expected}, but received {actual}"
+                )
+            self.mel_transform = _load_speecht5_tts_feature_extractor()
         else:
             raise ValueError(f"Unsupported LibriTTS mel backend: {mel_backend}")
         self.items = self._scan_items()
+        self.reference_items = self._scan_reference_items()
         if self.max_speakers is not None:
             if self.max_speakers <= 0:
                 raise ValueError("LibriTTSDataset max_speakers must be positive when provided")
             allowed_speakers = set(sorted({speaker_key for speaker_key, _, _ in self.items})[: self.max_speakers])
             self.items = [item for item in self.items if item[0] in allowed_speakers]
+            self.reference_items = [item for item in self.reference_items if item[0] in allowed_speakers]
         speakers = sorted({speaker_key for speaker_key, _, _ in self.items})
         self.speaker_to_id = {speaker_key: self._stable_speaker_id(speaker_key, fallback_index=index) for index, speaker_key in enumerate(speakers)}
+        self.reference_pool_by_speaker: dict[str, list[Path]] = {}
+        for speaker_key, audio_path, _ in self.reference_items:
+            self.reference_pool_by_speaker.setdefault(speaker_key, []).append(audio_path)
 
     def _normalize_splits(self, split: str | Iterable[str]) -> tuple[str, ...]:
         if isinstance(split, str):
@@ -165,6 +200,12 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             audio = torchaudio.functional.resample(audio, sample_rate_hz, self.sample_rate_hz)
         if self.mel_backend == "hifigan_v3_ljspeech":
             mel = self.mel_transform(audio.unsqueeze(0)).squeeze(0).transpose(0, 1)
+        elif self.mel_backend == "speecht5_tts":
+            mel = self.mel_transform(
+                audio_target=audio.cpu().numpy(),
+                sampling_rate=self.sample_rate_hz,
+                return_tensors="pt",
+            )["input_values"].squeeze(0)
         else:
             mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
         return int(mel.shape[0])
@@ -219,6 +260,36 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             raise ValueError(f"No LibriTTS utterances found under {self.root} for splits {self.splits}")
         return items
 
+    def _scan_reference_items(self) -> list[tuple[str, Path, str]]:
+        if self.reference_splits == self.splits:
+            return list(self.items)
+        reference_items: list[tuple[str, Path, str]] = []
+        for split_name in self.reference_splits:
+            split_root = self.root / split_name
+            if not split_root.exists():
+                raise FileNotFoundError(f"LibriTTS reference split path does not exist: {split_root}")
+            for audio_path in sorted(list(split_root.rglob("*.wav")) + list(split_root.rglob("*.flac"))):
+                utterance_id = audio_path.stem
+                if utterance_id in self.exclude_utterance_ids:
+                    continue
+                speaker_key = audio_path.parents[1].name
+                reference_items.append((speaker_key, audio_path, utterance_id))
+        if not reference_items:
+            raise ValueError(
+                f"No LibriTTS reference utterances found under {self.root} for reference splits {self.reference_splits}"
+            )
+        return reference_items
+
+    def _select_same_speaker_reference_path(self, *, speaker_key: str, utterance_id: str) -> Path:
+        candidates = self.reference_pool_by_speaker.get(speaker_key, [])
+        for candidate in candidates:
+            if candidate.stem != utterance_id:
+                return candidate
+        raise ValueError(
+            f"LibriTTS reference_mode='same_speaker_audio' requires a different utterance for speaker {speaker_key}, "
+            f"but none was found across reference_splits={self.reference_splits}."
+        )
+
     def _stable_speaker_id(self, speaker_key: str, fallback_index: int) -> int:
         if speaker_key.isdigit():
             return int(speaker_key)
@@ -237,12 +308,29 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
 
         if self.mel_backend == "hifigan_v3_ljspeech":
             mel = self.mel_transform(audio.unsqueeze(0)).squeeze(0).transpose(0, 1)
+        elif self.mel_backend == "speecht5_tts":
+            mel = self.mel_transform(
+                audio_target=audio.cpu().numpy(),
+                sampling_rate=self.sample_rate_hz,
+                return_tensors="pt",
+            )["input_values"].squeeze(0)
         else:
             mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
         ref_audio: torch.Tensor | None = None
         ref_mel: torch.Tensor | None = None
         if self.reference_mode == "audio":
             ref_audio = audio
+        elif self.reference_mode == "same_speaker_audio":
+            reference_path = self._select_same_speaker_reference_path(speaker_key=speaker_key, utterance_id=utterance_id)
+            reference_audio, reference_sample_rate_hz = torchaudio.load(reference_path)
+            reference_audio = reference_audio.mean(dim=0)
+            if reference_sample_rate_hz != self.sample_rate_hz:
+                reference_audio = torchaudio.functional.resample(
+                    reference_audio,
+                    reference_sample_rate_hz,
+                    self.sample_rate_hz,
+                )
+            ref_audio = reference_audio
         elif self.reference_mode == "mel":
             ref_mel = mel
         elif self.reference_mode != "none":

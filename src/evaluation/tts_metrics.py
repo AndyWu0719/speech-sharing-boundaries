@@ -15,8 +15,10 @@ from src.evaluation.asr_metrics import compute_cer, compute_wer
 
 DEFAULT_TTS_MEL_BACKEND = "default"
 HIFIGAN_TTS_MEL_BACKEND = "hifigan_v3_ljspeech"
+SPEECHT5_TTS_MEL_BACKEND = "speecht5_tts"
 DEFAULT_TTS_WAVEFORM_BACKEND = "griffin_lim"
 HIFIGAN_TTS_WAVEFORM_BACKEND = "hifigan_v3_ljspeech"
+SPEECHT5_TTS_WAVEFORM_BACKEND = "speecht5_hifigan"
 DEFAULT_TTS_ASR_BACKEND = "torchaudio_wav2vec2_asr_base_960h"
 DEBUG_TTS_ASR_BACKEND = "debug_constant_blank_asr"
 _TEXT_NORMALIZER = GraphemeTokenizer()
@@ -185,6 +187,10 @@ def _griffin_lim_inverse_mel_kwargs(
             "norm": "slaney",
             "mel_scale": "slaney",
         }
+    if mel_backend_name == SPEECHT5_TTS_MEL_BACKEND:
+        raise ValueError(
+            "Mel backend 'speecht5_tts' should use waveform backend 'speecht5_hifigan' rather than Griffin-Lim"
+        )
     raise ValueError(f"Unsupported TTS mel backend: {mel_backend_name}")
 
 
@@ -208,6 +214,16 @@ def log_mel_to_waveform(
         waveform = vocoder(mel).detach().cpu()
         if waveform.ndim == 3:
             waveform = waveform.squeeze(0)
+        if waveform.ndim == 1:
+            waveform = waveform.unsqueeze(0)
+        return waveform
+    if waveform_backend_name == SPEECHT5_TTS_WAVEFORM_BACKEND:
+        if mel_backend_name != SPEECHT5_TTS_MEL_BACKEND:
+            raise ValueError(
+                "Waveform backend 'speecht5_hifigan' requires mel backend 'speecht5_tts'"
+            )
+        vocoder = _load_speecht5_hifigan_vocoder()
+        waveform = vocoder(log_mel.unsqueeze(0).detach().cpu()).detach().cpu()
         if waveform.ndim == 1:
             waveform = waveform.unsqueeze(0)
         return waveform
@@ -318,6 +334,17 @@ def _load_hifigan_v3_ljspeech_vocoder() -> torch.nn.Module:
             "'unified-asr-tts'."
         ) from error
     return prototype_pipelines.HIFIGAN_VOCODER_V3_LJSPEECH.get_vocoder().eval()
+
+
+@lru_cache(maxsize=1)
+def _load_speecht5_hifigan_vocoder() -> torch.nn.Module:
+    try:
+        from transformers import SpeechT5HifiGan
+    except ImportError as error:  # pragma: no cover - depends on transformers install
+        raise RuntimeError(
+            "TTS waveform backend 'speecht5_hifigan' requires transformers in conda env 'unified-asr-tts'."
+        ) from error
+    return SpeechT5HifiGan.from_pretrained("microsoft/speecht5_hifigan").eval()
 
 
 def transcribe_waveforms_with_asr_backend(

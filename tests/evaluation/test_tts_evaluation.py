@@ -31,6 +31,23 @@ def _build_tiny_libritts(root: Path) -> Path:
     return root
 
 
+def _build_same_speaker_reference_libritts(root: Path) -> Path:
+    sample_rate_hz = 16_000
+    utterances = [
+        ("41", "12", "41_12_000001", "first speaker anchor", 180.0, 0.40),
+        ("41", "12", "41_12_000002", "first speaker heldout", 260.0, 0.32),
+        ("42", "15", "42_15_000001", "second speaker anchor", 220.0, 0.38),
+        ("42", "15", "42_15_000002", "second speaker heldout", 300.0, 0.29),
+    ]
+    for speaker_id, chapter_id, utterance_id, text, frequency_hz, duration_s in utterances:
+        chapter_root = root / "train-clean-100" / speaker_id / chapter_id
+        chapter_root.mkdir(parents=True, exist_ok=True)
+        waveform = torch.sin(torch.linspace(0, frequency_hz, steps=int(sample_rate_hz * duration_s))).unsqueeze(0)
+        torchaudio.save(str(chapter_root / f"{utterance_id}.wav"), waveform, sample_rate_hz)
+        (chapter_root / f"{utterance_id}.normalized.txt").write_text(text)
+    return root
+
+
 def test_run_tts_evaluation_emits_intelligibility_and_quality_metrics(monkeypatch, tmp_path: Path) -> None:
     corpus_root = _build_tiny_libritts(tmp_path / "libritts")
     checkpoint_path = tmp_path / "tts_eval.pt"
@@ -219,3 +236,85 @@ def test_run_tts_repair_u2_evaluation_reports_teacher_forced_and_free_running_me
     assert summary["teacher_forced_tts_asr_wer"] < summary["free_running_tts_asr_wer"]
     assert summary["teacher_forced_tts_waveform_backend"] == "griffin_lim"
     assert summary["free_running_tts_waveform_backend"] == "griffin_lim"
+
+
+def test_run_tts_faithful_u3_evaluation_reports_teacher_forced_and_free_running_metrics(
+    monkeypatch, tmp_path: Path
+) -> None:
+    corpus_root = _build_same_speaker_reference_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_repair_u3_eval.pt"
+    artifact_root = tmp_path / "tts_repair_u3_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u3",
+        "model=tts_speecht5_faithful_u3",
+        "trainer=phasea_tts_repair",
+        "experiment=phasea_tts_repair_u3_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=2",
+        "data.num_workers=0",
+        "data.reference_splits=[train-clean-100]",
+        "model.hidden_size=64",
+        "model.encoder_layers=2",
+        "model.decoder_layers=2",
+        "model.encoder_attention_heads=4",
+        "model.decoder_attention_heads=4",
+        "model.encoder_ffn_dim=256",
+        "model.decoder_ffn_dim=256",
+        "model.speaker_embedding_dim=16",
+        "model.max_text_positions=128",
+        "model.max_speech_positions=256",
+        "model.speaker_embedding_backend=debug_constant",
+        "data.max_mel_frames=256",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        "experiment.eval_batches=1",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    class FakeVocoder:
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            return torch.ones(mel.shape[0], max(512, mel.shape[1] * 8))
+
+    transcriptions = iter(
+        [
+            ["first speaker anchor", "first speaker heldout"],
+            ["", ""],
+        ]
+    )
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
+        lambda: FakeVocoder(),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
+        lambda waveforms, sample_rate_hz, backend_name: next(transcriptions),
+    )
+
+    summary = run_tts_evaluation(cfg)
+
+    assert summary["status"] == "completed"
+    assert "teacher_forced_tts_asr_wer" in summary
+    assert "teacher_forced_tts_asr_cer" in summary
+    assert "free_running_tts_asr_wer" in summary
+    assert "free_running_tts_asr_cer" in summary
+    assert summary["teacher_forced_tts_asr_wer"] < summary["free_running_tts_asr_wer"]
+    assert summary["teacher_forced_tts_waveform_backend"] == "speecht5_hifigan"
+    assert summary["free_running_tts_waveform_backend"] == "speecht5_hifigan"

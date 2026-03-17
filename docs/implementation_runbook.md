@@ -25,8 +25,15 @@ Required TTS evaluation dependencies in that env:
 - `pesq` for `tts_waveform_pesq`
 - `pystoi` for `tts_stoi` and `tts_estoi`
 - `torchaudio` prototype pipelines for the frozen `HIFIGAN_VOCODER_V3_LJSPEECH` bundle used by the repaired TTS eval path
+- `transformers` for the external SpeechT5 control baseline, `microsoft/speecht5_hifigan`, and the `microsoft/wavlm-base-plus-sv` speaker-embedding backend
 
 The first repaired-TTS eval that uses `tts_waveform_backend=hifigan_v3_ljspeech` will populate the torchaudio checkpoint cache if that vocoder bundle is not already present.
+
+The first external SpeechT5 control eval or U3 eval/train run will populate the Hugging Face cache for:
+
+- `microsoft/speecht5_tts`
+- `microsoft/speecht5_hifigan`
+- `microsoft/wavlm-base-plus-sv`
 
 ## Active Source Of Truth
 
@@ -82,6 +89,33 @@ U2 keeps the practical `100M` to `180M` model-size target and changes generation
 - `trainer.lr_scheduler=linear_warmup_cosine_decay`
 - `trainer.warmup_steps`
 - `trainer.min_learning_rate`
+
+## External SpeechT5 Control And U3
+
+The next TTS-only comparison step adds two SpeechT5-aligned surfaces without touching unified:
+
+- frozen external control eval:
+  - `task=tts_only`
+  - `data=libritts_phasea_clean100_holdout_repair_u3`
+  - `model=tts_speecht5_external_control`
+  - `experiment=phasea_tts_speecht5_control_eval`
+- trainable small-model U3:
+  - train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `trainer=phasea_tts_repair`, `experiment=phasea_tts_repair_u3`
+  - eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `experiment=phasea_tts_repair_u3_eval`
+
+U3 keeps the practical `100M` to `180M` band but reduces the highest-value SpeechT5 drift from U2:
+
+- default serious speaker conditioning is continuous, from same-speaker reference audio
+- the U3 data leaves use `reference_mode=same_speaker_audio`
+- holdout eval uses `reference_splits=[train-clean-100]` so the reference utterance stays same-speaker but different-utterance, without target leakage
+- guided attention loss is enabled
+- U3 train consumes the native SpeechT5 model-provided loss path; it does not add the repo-local mel/length/stop bundle on top
+- the spectrogram/vocoder contract switches to `speecht5_tts` plus `speecht5_hifigan`
+
+Interpretation rule for this milestone:
+
+- if the frozen external SpeechT5 control is intelligible on this eval stack while our row still fails free-running intelligibility, reduce architectural drift before inventing more custom TTS variants
+- the external SpeechT5 control remains eval-only and does not participate in training
 
 ## Official Phase A Launcher
 
@@ -157,6 +191,7 @@ Waveform backend policy:
 - the legacy/default eval surface still uses `experiment.tts_waveform_backend=griffin_lim`
 - the repaired TTS eval surfaces use `experiment=phasea_tts_repair_eval` or `experiment=phasea_tts_repair_u2_eval`, both of which set `tts_waveform_backend=hifigan_v3_ljspeech`
 - repaired TTS waveform metrics are computed on frozen-vocoder waveforms from that HiFi-GAN bundle
+- the external SpeechT5 control and U3 eval surfaces use `tts_waveform_backend=speecht5_hifigan`
 - Griffin-Lim remains available as a fallback/debug path
 
 Human MOS remains the gold-standard human evaluation and is not automated here. Even with the frozen vocoder path, objective waveform metrics are still proxies, not direct human-perceptual replacements.

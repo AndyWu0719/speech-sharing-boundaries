@@ -23,7 +23,9 @@ def test_tts_batch_field_contract_is_frozen() -> None:
         "mel_lens",
         "speaker_id",
         "ref_audio",
+        "ref_audio_lens",
         "ref_mel",
+        "ref_mel_lens",
     ]
 
 
@@ -66,7 +68,9 @@ def test_tts_batch_allows_exactly_one_reference_source(
         mel_lens=torch.tensor([3]),
         speaker_id=torch.tensor([0]),
         ref_audio=ref_audio,
+        ref_audio_lens=None if ref_audio is None else torch.tensor([ref_audio.shape[-1]]),
         ref_mel=ref_mel,
+        ref_mel_lens=None if ref_mel is None else torch.tensor([ref_mel.shape[1]]),
     )
 
     assert batch.ref_audio is ref_audio
@@ -82,5 +86,7 @@ def test_tts_batch_rejects_both_reference_audio_and_mel() -> None:
             mel_lens=torch.tensor([3]),
             speaker_id=torch.tensor([0]),
             ref_audio=torch.zeros(1, 160),
+            ref_audio_lens=torch.tensor([160]),
             ref_mel=torch.zeros(1, 4, 80),
+            ref_mel_lens=torch.tensor([4]),
         )

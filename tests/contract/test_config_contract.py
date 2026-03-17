@@ -165,6 +165,66 @@ def test_tts_repair_u2_model_builds_and_targets_parameter_band() -> None:
     assert get_model_spec("tts_speecht5_repair_u2").family == "tts_only"
 
 
+def test_tts_speecht5_external_control_eval_leaf_composes() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_clean100_holdout_repair_u3",
+        "model=tts_speecht5_external_control",
+        "experiment=phasea_tts_speecht5_control_eval",
+    )
+
+    assert cfg.data.dataset_name == "libritts_phasea_clean100_holdout_repair_u3"
+    assert cfg.data.sample_rate_hz == 16000
+    assert cfg.data.mel_backend == "speecht5_tts"
+    assert cfg.data.reference_mode == "same_speaker_audio"
+    assert list(cfg.data.reference_splits) == ["train-clean-100"]
+    assert cfg.model.name == "tts_speecht5_external_control"
+    assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
+    assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+    assert cfg.experiment.checkpoint_path in (None, "null")
+
+
+def test_tts_speecht5_faithful_u3_leaves_compose_with_tts_task() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u3",
+        "model=tts_speecht5_faithful_u3",
+        "trainer=phasea_tts_repair",
+        "experiment=phasea_tts_repair_u3_eval",
+    )
+
+    assert cfg.data.dataset_name == "libritts_repair_u3"
+    assert cfg.data.sample_rate_hz == 16000
+    assert cfg.data.mel_backend == "speecht5_tts"
+    assert cfg.data.reference_mode == "same_speaker_audio"
+    assert cfg.model.name == "tts_speecht5_faithful_u3"
+    assert cfg.model.reduction_factor == 2
+    assert cfg.model.use_guided_attention_loss is True
+    assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
+    assert cfg.model.max_speech_positions == cfg.data.max_mel_frames
+    assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+
+
+def test_tts_speecht5_faithful_u3_model_builds_with_guided_attention_and_parameter_band() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u3",
+        "model=tts_speecht5_faithful_u3",
+        "trainer=phasea_tts_repair",
+        "experiment=phasea_tts_repair_u3",
+    )
+
+    model = TTSTask(cfg).build_model()
+    parameter_count = sum(parameter.numel() for parameter in model.parameters())
+
+    assert model.__class__.__name__ == "TTSSpeechT5FaithfulU3Model"
+    assert 100_000_000 <= parameter_count <= 180_000_000
+    assert getattr(model, "uses_continuous_speaker_conditioning", False) is True
+    assert getattr(model, "uses_guided_attention_loss", False) is True
+    assert getattr(model, "uses_native_train_loss", False) is True
+    assert get_model_spec("tts_speecht5_faithful_u3").family == "tts_only"
+
+
 def test_phasea_tts_repair_trainer_encodes_warmup_decay_defaults_for_u2() -> None:
     cfg = compose_config(
         "task=tts_only",

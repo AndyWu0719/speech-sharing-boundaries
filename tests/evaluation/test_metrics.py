@@ -135,6 +135,33 @@ def test_render_mels_to_waveforms_supports_hifigan_backend(monkeypatch) -> None:
     assert tuple(waveforms[0].shape) == (1, 512)
 
 
+def test_render_mels_to_waveforms_supports_speecht5_hifigan_backend(monkeypatch) -> None:
+    class FakeVocoder:
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            assert mel.shape == (1, 6, 80)
+            return torch.ones(1, 512)
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
+        lambda: FakeVocoder(),
+        raising=False,
+    )
+
+    waveforms = render_mels_to_waveforms(
+        [torch.zeros(6, 80)],
+        sample_rate_hz=16_000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="speecht5_tts",
+        waveform_backend_name="speecht5_hifigan",
+    )
+
+    assert len(waveforms) == 1
+    assert tuple(waveforms[0].shape) == (1, 512)
+
+
 def test_render_mels_to_waveforms_with_griffin_lim_handles_short_mels() -> None:
     waveforms = render_mels_to_waveforms(
         [torch.zeros(1, 80)],

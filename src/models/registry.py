@@ -21,6 +21,16 @@ MODEL_SPECS = {
         "tts_only",
         "U2 TTS repair baseline with stop-token-controlled AR decoding and reduction-factor generation.",
     ),
+    "tts_speecht5_external_control": ModelSpec(
+        "tts_speecht5_external_control",
+        "tts_only",
+        "Frozen external Hugging Face SpeechT5 control baseline with continuous speaker embeddings.",
+    ),
+    "tts_speecht5_faithful_u3": ModelSpec(
+        "tts_speecht5_faithful_u3",
+        "tts_only",
+        "U3 small SpeechT5-faithful TTS row with guided attention and continuous speaker conditioning.",
+    ),
     "unified_full_share": ModelSpec("unified_full_share", "unified", "Single shared latent/state."),
     "unified_full_share_300m": ModelSpec(
         "unified_full_share_300m",

@@ -129,3 +129,54 @@ Promotion gates for the first repaired `tts_only` run:
 - use a stop-token head plus configurable reduction factor for free-running decode
 - keep any length-related signal secondary; it must not be the main inference controller
 - eval must report teacher-forced vs free-running intelligibility separately so generation-gap diagnosis is explicit
+
+## Official SpeechT5 Gap List Vs U2
+
+Highest-value gaps identified against the official public SpeechT5 TTS stack:
+
+- speaker conditioning:
+  - official SpeechT5 TTS expects normalized continuous speaker embeddings injected through the decoder prenet
+  - U2 still uses speaker-id lookup as the primary path
+- alignment stabilization:
+  - official SpeechT5 TTS enables guided multi-head attention loss
+  - U2 has no comparable alignment loss
+- positional behavior:
+  - official SpeechT5 uses scaled positional encoding and encoder relative-position support
+  - U2 uses simpler learned absolute position embeddings
+- decoder/vocoder contract:
+  - official public inference uses the SpeechT5 spectrogram frontend plus `microsoft/speecht5_hifigan`
+  - U2 still runs on the repo’s repaired 22.05 kHz HiFi-GAN-LJSpeech waveform path
+- likely causal training-recipe drift:
+  - no default serious continuous speaker-embedding path
+  - no official guided-attention stabilization
+  - different spectrogram/vocoder contract from public SpeechT5
+
+## External SpeechT5 Control And U3
+
+- add a frozen external control row:
+  - `task=tts_only`
+  - `data=libritts_phasea_clean100_holdout_repair_u3`
+  - `model=tts_speecht5_external_control`
+  - `experiment=phasea_tts_speecht5_control_eval`
+- the control row uses public assets:
+  - `microsoft/speecht5_tts`
+  - `microsoft/speecht5_hifigan`
+  - `microsoft/wavlm-base-plus-sv`
+
+U3 is the next trainable small-model repair row:
+
+- `model=tts_speecht5_faithful_u3`
+- default size stays practical at about `116M` parameters
+- keep the improved `phasea_tts_repair` trainer and readout surface
+- train through the native SpeechT5 loss path so guided attention and the model's own decoder loss are part of the actual objective
+- move closer to SpeechT5 where it is most likely causal:
+  - SpeechT5 TTS backbone instead of another custom decoder stack
+  - continuous speaker embeddings from same-speaker reference audio
+  - guided attention loss enabled
+  - SpeechT5 spectrogram frontend and SpeechT5 HiFi-GAN waveform backend
+
+Remaining intentional U3 drift:
+
+- keep the repo’s grapheme text frontend rather than switching the whole project to the external SpeechT5 tokenizer
+- keep the row small and trainable rather than copying the full public checkpoint size
+- keep the external SpeechT5 control eval-only; it is a comparison surface, not a trainable row

@@ -30,6 +30,8 @@ from src.evaluation.tts_metrics import (
 )
 from src.models.baselines.tts_mel import TTSMelModel
 from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
+from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
+from src.models.baselines.tts_speecht5_faithful_u3 import TTSSpeechT5FaithfulU3Model
 from src.models.baselines.tts_speecht5_repair_u2 import TTSSpeechT5RepairU2Model
 from src.utils.train_progress import TrainProgressReporter
 
@@ -49,7 +51,9 @@ def _resolve_device() -> torch.device:
 
 def _move_tts_batch(batch, device: torch.device):
     ref_audio = None if batch.ref_audio is None else batch.ref_audio.to(device)
+    ref_audio_lens = None if batch.ref_audio_lens is None else batch.ref_audio_lens.to(device)
     ref_mel = None if batch.ref_mel is None else batch.ref_mel.to(device)
+    ref_mel_lens = None if batch.ref_mel_lens is None else batch.ref_mel_lens.to(device)
     return type(batch)(
         text_tokens=batch.text_tokens.to(device),
         text_lens=batch.text_lens.to(device),
@@ -57,7 +61,9 @@ def _move_tts_batch(batch, device: torch.device):
         mel_lens=batch.mel_lens.to(device),
         speaker_id=batch.speaker_id.to(device),
         ref_audio=ref_audio,
+        ref_audio_lens=ref_audio_lens,
         ref_mel=ref_mel,
+        ref_mel_lens=ref_mel_lens,
     )
 
 
@@ -106,6 +112,7 @@ class TTSTask:
             max_mel_frames=None if data_max_mel_frames in (None, "", "null") else int(data_max_mel_frames),
             overlength_policy=str(self.cfg.data.get("overlength_policy", "error")),
             reference_mode=str(self.cfg.data.get("reference_mode", "none")),
+            reference_splits=self.cfg.data.get("reference_splits"),
             exclude_manifest=exclude_manifest,
         )
 
@@ -179,6 +186,47 @@ class TTSTask:
                 stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
                 dropout=float(self.cfg.model.get("dropout", 0.1)),
             )
+        if model_name == "tts_speecht5_external_control":
+            return SpeechT5ExternalControlModel(
+                grapheme_tokenizer=self.tokenizer,
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
+                minlenratio=float(self.cfg.model.get("minlenratio", 0.0)),
+                maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+            )
+        if model_name == "tts_speecht5_faithful_u3":
+            return TTSSpeechT5FaithfulU3Model(
+                vocab_size=self.tokenizer.vocab_size,
+                n_mels=int(self.cfg.model.n_mels),
+                hidden_size=int(self.cfg.model.hidden_size),
+                encoder_layers=int(self.cfg.model.encoder_layers),
+                decoder_layers=int(self.cfg.model.decoder_layers),
+                encoder_attention_heads=int(self.cfg.model.encoder_attention_heads),
+                decoder_attention_heads=int(self.cfg.model.decoder_attention_heads),
+                encoder_ffn_dim=int(self.cfg.model.encoder_ffn_dim),
+                decoder_ffn_dim=int(self.cfg.model.decoder_ffn_dim),
+                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+                max_text_positions=int(self.cfg.model.max_text_positions),
+                max_speech_positions=int(self.cfg.model.max_speech_positions),
+                reduction_factor=int(self.cfg.model.reduction_factor),
+                speech_decoder_prenet_layers=int(self.cfg.model.get("speech_decoder_prenet_layers", 2)),
+                speech_decoder_prenet_units=int(self.cfg.model.get("speech_decoder_prenet_units", 256)),
+                speech_decoder_postnet_layers=int(self.cfg.model.get("speech_decoder_postnet_layers", 5)),
+                speech_decoder_postnet_units=int(self.cfg.model.get("speech_decoder_postnet_units", 256)),
+                speech_decoder_prenet_dropout=float(self.cfg.model.get("speech_decoder_prenet_dropout", 0.5)),
+                positional_dropout=float(self.cfg.model.get("positional_dropout", 0.1)),
+                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
+                minlenratio=float(self.cfg.model.get("minlenratio", 0.0)),
+                maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
+                use_guided_attention_loss=bool(self.cfg.model.get("use_guided_attention_loss", True)),
+                guided_attention_loss_num_heads=int(self.cfg.model.get("guided_attention_loss_num_heads", 2)),
+                guided_attention_loss_sigma=float(self.cfg.model.get("guided_attention_loss_sigma", 0.4)),
+                guided_attention_loss_scale=float(self.cfg.model.get("guided_attention_loss_scale", 10.0)),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+            )
         raise ValueError(f"Unsupported TTS model: {model_name}")
 
     def _length_loss(self, output: dict[str, torch.Tensor], mel_lens: torch.Tensor) -> torch.Tensor:
@@ -203,6 +251,39 @@ class TTSTask:
         stop_targets = (step_positions == (decoder_step_lens - 1).unsqueeze(1)).float()
         loss = F.binary_cross_entropy_with_logits(stop_logits, stop_targets, reduction="none")
         return loss.mul(valid_mask).sum() / valid_mask.sum().clamp_min(1)
+
+    def _resolve_train_losses(
+        self,
+        *,
+        model: nn.Module,
+        output: dict[str, torch.Tensor],
+        batch,
+        mel_loss_tensor: torch.Tensor,
+        length_loss_weight: float,
+        stop_loss_weight: float,
+        device: torch.device,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, str]:
+        if getattr(model, "uses_native_train_loss", False):
+            native_model_loss = output.get("loss")
+            if native_model_loss is None:
+                raise ValueError(
+                    f"{type(model).__name__} requires model-provided native train loss but forward() returned no loss"
+                )
+            zero = torch.zeros((), device=device)
+            return native_model_loss, zero, zero, native_model_loss, "native_model_loss"
+
+        length_loss = (
+            self._length_loss(output, batch.mel_lens)
+            if length_loss_weight > 0.0
+            else torch.zeros((), device=device)
+        )
+        stop_loss = (
+            self._stop_loss(output, batch.mel_lens)
+            if stop_loss_weight > 0.0
+            else torch.zeros((), device=device)
+        )
+        total_loss = mel_loss_tensor + length_loss * length_loss_weight + stop_loss * stop_loss_weight
+        return total_loss, length_loss, stop_loss, torch.zeros((), device=device), "repo_local_loss"
 
     def _checkpoint_payload(
         self,
@@ -321,6 +402,8 @@ class TTSTask:
         device = _resolve_device()
         base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
         model = self.build_model().to(device)
+        if getattr(model, "is_external_control", False):
+            raise ValueError("External SpeechT5 control baseline is evaluation-only and cannot be trained")
         optimizer = AdamW(
             model.parameters(),
             lr=base_learning_rate,
@@ -345,6 +428,8 @@ class TTSTask:
         stop_loss_weight = float(self.cfg.model.get("stop_loss_weight", 0.0))
 
         last_loss = 0.0
+        last_native_model_loss = 0.0
+        loss_source = "none"
         completed_steps = resumed_steps
         readout_paths: list[Path] = []
         epoch_index = 0
@@ -366,24 +451,25 @@ class TTSTask:
                     mel_lens=batch.mel_lens,
                     speaker_id=batch.speaker_id,
                     ref_audio=batch.ref_audio,
+                    ref_audio_lens=batch.ref_audio_lens,
                     ref_mel=batch.ref_mel,
+                    ref_mel_lens=batch.ref_mel_lens,
                     mel=batch.mel,
                 )
                 mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
-                length_loss = (
-                    self._length_loss(output, batch.mel_lens)
-                    if length_loss_weight > 0.0
-                    else torch.zeros((), device=device)
+                total_loss, length_loss, stop_loss, native_model_loss, loss_source = self._resolve_train_losses(
+                    model=model,
+                    output=output,
+                    batch=batch,
+                    mel_loss_tensor=mel_loss_tensor,
+                    length_loss_weight=length_loss_weight,
+                    stop_loss_weight=stop_loss_weight,
+                    device=device,
                 )
-                stop_loss = (
-                    self._stop_loss(output, batch.mel_lens)
-                    if stop_loss_weight > 0.0
-                    else torch.zeros((), device=device)
-                )
-                total_loss = mel_loss_tensor + length_loss * length_loss_weight + stop_loss * stop_loss_weight
                 total_loss.backward()
                 optimizer.step()
                 last_loss = float(total_loss.item())
+                last_native_model_loss = float(native_model_loss.item())
                 readout_path = self._maybe_save_readout_checkpoint(model, optimizer, completed_steps, last_loss)
                 if readout_path is not None:
                     readout_paths.append(readout_path)
@@ -394,6 +480,7 @@ class TTSTask:
                         "mel_loss": float(mel_loss_tensor.item()),
                         "length_loss": float(length_loss.item()),
                         "stop_loss": float(stop_loss.item()),
+                        "native_model_loss": last_native_model_loss,
                         "learning_rate": current_learning_rate,
                         "mel_frames": int(batch.mel_lens.max().item()),
                     },
@@ -404,6 +491,8 @@ class TTSTask:
         return {
             "completed_steps": float(completed_steps),
             "last_loss": last_loss,
+            "last_native_model_loss": last_native_model_loss,
+            "train_loss_source": loss_source if completed_steps > resumed_steps else "none",
             "checkpoint_saved": float(checkpoint_path is not None),
             "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
             "readout_checkpoint_count": float(len(readout_paths)),
@@ -434,20 +523,27 @@ def load_tts_checkpoint(
     return task, model, checkpoint
 
 
-def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path) -> Path:
+def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path | None) -> Path:
     configured = cfg.experiment.get("artifact_root")
     if configured not in (None, "", "null"):
         return Path(str(configured))
+    if checkpoint_path is None:
+        raise ValueError("TTS evaluation without a checkpoint requires experiment.artifact_root")
     return checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
 
 
 def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
-    checkpoint_path = resolve_tts_checkpoint_path(cfg)
-    if checkpoint_path is None:
-        raise ValueError("TTS evaluation requires experiment.checkpoint_path")
-
     device = _resolve_device()
-    task, model, checkpoint = load_tts_checkpoint(cfg, device=device)
+    if str(cfg.model.name) == "tts_speecht5_external_control":
+        task = TTSTask(cfg)
+        model = task.build_model().to(device)
+        checkpoint_path = None
+        checkpoint = {"completed_steps": 0}
+    else:
+        checkpoint_path = resolve_tts_checkpoint_path(cfg)
+        if checkpoint_path is None:
+            raise ValueError("TTS evaluation requires experiment.checkpoint_path")
+        task, model, checkpoint = load_tts_checkpoint(cfg, device=device)
     model.eval()
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
     artifact_root = _resolve_artifact_root(cfg, checkpoint_path)
@@ -476,7 +572,9 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
                 mel_lens=batch.mel_lens,
                 speaker_id=batch.speaker_id,
                 ref_audio=batch.ref_audio,
+                ref_audio_lens=batch.ref_audio_lens,
                 ref_mel=batch.ref_mel,
+                ref_mel_lens=batch.ref_mel_lens,
                 mel=batch.mel,
             )
             tts_mel_total += compute_mel_l1(teacher_output["mel"], batch.mel, batch.mel_lens)
@@ -487,7 +585,9 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
                 text_lens=batch.text_lens,
                 speaker_id=batch.speaker_id,
                 ref_audio=batch.ref_audio,
+                ref_audio_lens=batch.ref_audio_lens,
                 ref_mel=batch.ref_mel,
+                ref_mel_lens=batch.ref_mel_lens,
             )
             generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
             reference_len_batch = batch.mel_lens.detach().cpu()
@@ -543,7 +643,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
 
     summary: dict[str, float | str] = {
         "status": "completed",
-        "checkpoint_path": str(checkpoint_path),
+        "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
         "tts_eval_batches": float(tts_batches),
         "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
