@@ -1,10 +1,13 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 import torchaudio
 from hydra import compose, initialize_config_dir
 
 from src.data.libritts import LibriTTSDataset
+from src.data.tokenizer import GraphemeTokenizer
+from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
 from src.tasks.tts_task import TTSTask, run_tts_evaluation
 
 
@@ -167,6 +170,83 @@ def test_run_external_speecht5_control_eval_reports_diagnostics(monkeypatch, tmp
     assert summary["teacher_forced_tts_asr_wer"] < summary["free_running_tts_asr_wer"]
     assert summary["tts_artifact_count"] >= 1
     assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
+
+
+def test_external_speecht5_control_teacher_forced_labels_align_to_reduction_factor(monkeypatch) -> None:
+    class FakeProcessor:
+        def __call__(self, *, text, return_tensors, padding):
+            assert return_tensors == "pt"
+            assert padding is True
+            batch_size = len(text)
+            return {
+                "input_ids": torch.ones(batch_size, 4, dtype=torch.long),
+                "attention_mask": torch.ones(batch_size, 4, dtype=torch.long),
+            }
+
+    class FakeSpeechT5Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = SimpleNamespace(reduction_factor=2)
+            self.last_labels = None
+
+        def eval(self):
+            return self
+
+        def to(self, device):
+            return self
+
+        def forward(
+            self,
+            *,
+            input_ids: torch.Tensor,
+            attention_mask: torch.Tensor,
+            speaker_embeddings: torch.Tensor,
+            labels: torch.Tensor,
+            return_dict: bool,
+        ):
+            assert return_dict is True
+            self.last_labels = labels.detach().cpu()
+            if labels.shape[1] % 2 != 0:
+                raise RuntimeError(
+                    f"The size of tensor a ({labels.shape[1]}) must match the size of tensor b ({labels.shape[1] - 1}) "
+                    "at non-singleton dimension 1"
+                )
+            return SimpleNamespace(
+                spectrogram=torch.zeros(labels.shape[0], labels.shape[1], labels.shape[2], device=labels.device),
+                loss=torch.tensor(0.25, device=labels.device),
+            )
+
+    fake_model = FakeSpeechT5Model()
+    monkeypatch.setattr(
+        "src.models.baselines.tts_speecht5_external_control._load_external_speecht5_processor",
+        lambda: FakeProcessor(),
+    )
+    monkeypatch.setattr(
+        "src.models.baselines.tts_speecht5_external_control._load_external_speecht5_model",
+        lambda: fake_model,
+    )
+
+    model = SpeechT5ExternalControlModel(
+        grapheme_tokenizer=GraphemeTokenizer(),
+        speaker_embedding_backend="debug_constant",
+        speaker_embedding_dim=8,
+        sample_rate_hz=16000,
+    )
+    mel = torch.randn(1, 5, 80)
+    output = model(
+        text_tokens=torch.tensor([[1, 2, 3]], dtype=torch.long),
+        text_lens=torch.tensor([3], dtype=torch.long),
+        mel=mel,
+        mel_lens=torch.tensor([5], dtype=torch.long),
+        speaker_id=torch.tensor([1], dtype=torch.long),
+        ref_audio=torch.randn(1, 3200),
+        ref_audio_lens=torch.tensor([3200], dtype=torch.long),
+    )
+
+    assert fake_model.last_labels is not None
+    assert fake_model.last_labels.shape[1] == 6
+    assert torch.all(fake_model.last_labels[:, 5:, :] == -100.0)
+    assert output["mel"].shape == mel.shape
 
 
 def test_tts_faithful_u3_narrow_train_and_eval_path(monkeypatch, tmp_path: Path) -> None:

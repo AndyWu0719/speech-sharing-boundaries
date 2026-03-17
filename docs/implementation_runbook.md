@@ -100,6 +100,7 @@ The next TTS-only comparison step adds two SpeechT5-aligned surfaces without tou
   - `model=tts_speecht5_external_control`
   - `experiment=phasea_tts_speecht5_control_eval`
   - it is eval-only and runs through `python -m src.evaluate` without `experiment.checkpoint_path`
+  - teacher-forced labels are padded to the SpeechT5 reduction-factor boundary before loss computation so odd-length eval items match the HF loss contract
 - trainable small-model U3:
   - train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `trainer=phasea_tts_repair`, `experiment=phasea_tts_repair_u3`
   - eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `experiment=phasea_tts_repair_u3_eval`

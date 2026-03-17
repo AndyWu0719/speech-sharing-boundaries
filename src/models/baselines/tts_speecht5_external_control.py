@@ -7,7 +7,7 @@ from torch import nn
 
 from src.data.tokenizer import GraphemeTokenizer
 from src.models.baselines.speaker_embeddings import compute_continuous_speaker_embeddings
-from src.models.baselines.tts_speecht5_common import mask_spectrogram_labels
+from src.models.baselines.tts_speecht5_common import prepare_speecht5_spectrogram_labels
 
 
 @lru_cache(maxsize=1)
@@ -106,11 +106,16 @@ class SpeechT5ExternalControlModel(nn.Module):
             device=device,
         )
         model = _load_external_speecht5_model().to(device)
+        labels = prepare_speecht5_spectrogram_labels(
+            mel,
+            mel_lens,
+            reduction_factor=int(model.config.reduction_factor),
+        )
         outputs = model(
             input_ids=encoded["input_ids"],
             attention_mask=encoded["attention_mask"],
             speaker_embeddings=speaker_embeddings,
-            labels=mask_spectrogram_labels(mel, mel_lens),
+            labels=labels,
             return_dict=True,
         )
         return {
