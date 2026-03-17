@@ -26,16 +26,20 @@ Hydra groups remain:
 ## Unified Mainline Contract
 
 - `asr_only` and `tts_only` are anchor rows for recipe validation and runtime-protected baseline surfaces
-- legacy `unified_shared_trunk` is the current U0 engineering baseline because it is the simplest active unified row with both ASR and TTS paths wired
-- the mainline claim is not evaluated until one unified row is usable on both tasks
-- after U0 is usable, the comparison surface is the canonical three-row family: `unified_full_share`, `unified_shared_trunk`, and `unified_factorized_content_only`
+- external SpeechT5 control is the current TTS comparison anchor for validating the eval stack
+- repaired `tts_only` is the active engineering milestone
+- legacy `unified_shared_trunk` is retained as the U0 resume target, but it is not the current launch priority
+- the mainline sharing claim is not evaluated until repaired `tts_only` is usable enough to resume unified work
+- after unified U0 is usable, the comparison surface is the canonical three-row family: `unified_full_share`, `unified_shared_trunk`, and `unified_factorized_content_only`
 
 ## Surface Split
 
 - Phase A active engineering surface:
   - `task=asr_only`, `model=asr_ctc`
   - `task=tts_only`, `model=tts_mel`
-  - legacy `task=unified_shared_trunk`, `model=unified_shared_trunk`
+  - `task=tts_only`, `model=tts_speecht5_external_control` for eval-only control
+  - `task=tts_only`, `model=tts_speecht5_faithful_u3` for active repair training
+  - legacy `task=unified_shared_trunk`, `model=unified_shared_trunk` as frozen U0 reference
   - legacy `task=unified_factorized`, `model=unified_factorized` for compatibility and exploratory reference
 - Phase B canonical comparison family:
   - `task=unified_full_share`, `model=unified_full_share_300m`
@@ -95,11 +99,12 @@ Factorized and stronger-validation code paths remain in the repo for later repro
 
 ## Current Phase Decision
 
-The current blocker is not ASR. The current blocker is TTS intelligibility. That means:
+The current blocker is not ASR. The current blocker is TTS free-running intelligibility. That means:
 
 - do not make sharing-boundary claims from the present Phase A/U0 TTS results
 - do not promote to canonical Phase B comparison yet
-- treat TTS repair as the next gating milestone
+- do not resume unified launch as the main engineering priority yet
+- treat repaired `tts_only`, currently U3, as the next gating milestone
 
 ## U1 TTS Repair Baseline
 
@@ -180,3 +185,9 @@ Remaining intentional U3 drift:
 - keep the repo’s grapheme text frontend rather than switching the whole project to the external SpeechT5 tokenizer
 - keep the row small and trainable rather than copying the full public checkpoint size
 - keep the external SpeechT5 control eval-only; it is a comparison surface, not a trainable row
+
+Current interpretation:
+
+- external control has already shown non-floor free-running intelligibility on this eval stack
+- U2 still fails free-running intelligibility and shows severe over-generation
+- U3 is therefore the only active launch path that can unblock the unified study

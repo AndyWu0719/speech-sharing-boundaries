@@ -2,11 +2,15 @@
 
 ## Surface Split
 
+Current status: the canonical Phase B matrix remains implemented but deferred. The active milestone is repaired `tts_only`, not new unified launches.
+
 | Task Surface | Model Leaf | Status | Role |
 | --- | --- | --- | --- |
 | `asr_only` | `asr_ctc` | active | ASR anchor baseline and runtime-protected surface |
-| `tts_only` | `tts_mel` | active | TTS anchor baseline and runtime-protected surface |
-| `unified_shared_trunk` | `unified_shared_trunk` | active | legacy U0 unified engineering baseline |
+| `tts_only` | `tts_mel` | frozen-anchor | legacy TTS anchor baseline |
+| `tts_only` | `tts_speecht5_external_control` | active-control | eval-only SpeechT5 control that validates the TTS eval stack |
+| `tts_only` | `tts_speecht5_faithful_u3` | active-repair | trainable repaired TTS row and current main engineering target |
+| `unified_shared_trunk` | `unified_shared_trunk` | frozen-u0 | legacy U0 unified engineering baseline, currently deferred |
 | `unified_full_share` | `unified_full_share_300m` | protected | canonical Phase B comparison row |
 | `unified_shared_trunk` | `unified_shared_trunk_300m` | protected | canonical Phase B comparison row |
 | `unified_factorized_content_only` | `unified_factorized_content_only_300m` | protected | canonical Phase B hypothesis row |

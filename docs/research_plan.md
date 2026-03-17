@@ -2,7 +2,19 @@
 
 ## Objective
 
-Phase A establishes usable single-task anchors plus one usable ASR+TTS unified baseline. Phase B compares sharing structures only after that unified baseline clears held-out ASR and TTS readouts in the same recipe family. The canonical Phase B family now exists in code and config, with protected runtime/preflight and CLI smoke entrypoints for the three canonical task/model pairs.
+Phase A establishes usable single-task anchors and a repaired TTS path before unified comparison resumes. Phase B compares sharing structures only after one unified row clears held-out ASR and TTS readouts in the same recipe family. The canonical Phase B family already exists in code and config, but it is intentionally deferred until the repaired `tts_only` path is credible enough to support a fair unified study.
+
+Current checkpoint summary:
+
+- ASR anchor passed the first viable platform gate
+- legacy `unified_shared_trunk` is viable on ASR
+- TTS baseline and unified TTS remain unintelligible under the current objective bundle
+- canonical Phase B comparison is therefore deferred until the TTS path is repaired
+
+See also:
+
+- [phasea_u0_stage_summary.md](legacy/phasea_u0_stage_summary.md)
+- [phasea_u0_tts_failure_analysis.md](legacy/phasea_u0_tts_failure_analysis.md)
 
 ## Active Sequence
 
@@ -12,10 +24,22 @@ Phase A establishes usable single-task anchors plus one usable ASR+TTS unified b
 - TTS anchor: LibriTTS `train-clean-100` -> speaker-preserving utterance holdout
 - Role: validate data, trainer, checkpoint, and eval paths for each task independently
 
-### Phase A1: Unified U0 Baseline
+### Phase A0.5: TTS Repair And Control
 
-- Unified baseline row: `unified_shared_trunk`
-- Goal: obtain one already usable ASR+TTS unified system before any sharing-boundary claim
+- external control row: `task=tts_only`, `model=tts_speecht5_external_control`
+- trainable repair row: `task=tts_only`, `model=tts_speecht5_faithful_u3`
+- role:
+  - validate that the eval stack can measure real free-running intelligibility
+  - repair the TTS path before resuming unified work
+- current read:
+  - external control succeeds on the eval stack
+  - U2 still fails free-running intelligibility
+  - U3 is the active repair milestone
+
+### Phase A1: Unified U0 Resume
+
+- Unified baseline row: legacy `unified_shared_trunk`
+- Goal: resume unified only after repaired `tts_only` is no longer failing in the same way as U2
 - Runtime: GPUs `2,3`
 - Logging: W&B by default
 
@@ -60,8 +84,10 @@ Phase A establishes usable single-task anchors plus one usable ASR+TTS unified b
 ## Active Phase A Engineering Surface
 
 - `asr_only`
-- `tts_only`
-- legacy `unified_shared_trunk` as the current U0 engineering baseline
+- `tts_only` anchor `tts_mel`
+- eval-only external SpeechT5 control
+- trainable repaired U3 `tts_only`
+- legacy `unified_shared_trunk` retained as a frozen U0 engineering reference, not the current launch target
 
 ## Implemented Canonical Comparison Surface
 
@@ -71,6 +97,7 @@ Phase A establishes usable single-task anchors plus one usable ASR+TTS unified b
 - `unified_factorized_content_only` is the current canonical hypothesis row
 - legacy small unified rows remain for compatibility, reproducibility, and exploratory reference
 - the main mechanism table for the current research question is the canonical family, not the old toy-scale family
+- but that table remains blocked until repaired `tts_only` is demonstrably usable
 
 ## Deferred Until After The Canonical Three-Row Comparison
 

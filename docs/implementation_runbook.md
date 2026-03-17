@@ -37,19 +37,44 @@ The first external SpeechT5 control eval or U3 eval/train run will populate the 
 
 ## Active Source Of Truth
 
-- [docs/plans/2026-03-12-espnet2-phasea-reset-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-12-espnet2-phasea-reset-design.md)
-- [docs/plans/2026-03-15-300m-canonical-sharing-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-15-300m-canonical-sharing-design.md)
-- [docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-15-300m-canonical-sharing-implementation-plan.md)
-- [docs/phasea_u0_stage_summary.md](/data0/determined/users/andywu/workplace/docs/phasea_u0_stage_summary.md)
-- [docs/phasea_u0_tts_failure_analysis.md](/data0/determined/users/andywu/workplace/docs/phasea_u0_tts_failure_analysis.md)
+- [README.md](../README.md)
+- [docs/research_plan.md](research_plan.md)
+- [docs/technical_design.md](technical_design.md)
+- [docs/ablation_matrix.md](ablation_matrix.md)
+
+Historical stage summaries retained as evidence:
+
+- [docs/legacy/phasea_u0_stage_summary.md](legacy/phasea_u0_stage_summary.md)
+- [docs/legacy/phasea_u0_tts_failure_analysis.md](legacy/phasea_u0_tts_failure_analysis.md)
 
 ## Active Phase A Leaves
 
-- ASR: `data=librispeech_phasea_clean100_devclean`, `model=asr_ctc`, `trainer=phasea_asr`, `experiment=phasea_asr_baseline`
-- TTS: `data=libritts_phasea_clean100_holdout`, `model=tts_mel`, `trainer=phasea_tts`, `experiment=phasea_tts_baseline`
-- Unified: `data=unified_phasea_clean100_holdout`, `model=unified_shared_trunk`, `trainer=phasea_unified`, `experiment=phasea_unified_shared_trunk`
+- ASR anchor:
+  - `data=librispeech_phasea_clean100_devclean`
+  - `model=asr_ctc`
+  - `trainer=phasea_asr`
+  - `experiment=phasea_asr_baseline`
+- TTS anchor:
+  - `data=libritts_phasea_clean100_holdout`
+  - `model=tts_mel`
+  - `trainer=phasea_tts`
+  - `experiment=phasea_tts_baseline`
+- TTS control:
+  - `data=libritts_phasea_clean100_holdout_repair_u3`
+  - `model=tts_speecht5_external_control`
+  - `experiment=phasea_tts_speecht5_control_eval`
+- TTS active repair:
+  - `data=libritts_phasea_clean100_holdout_repair_u3`
+  - `model=tts_speecht5_faithful_u3`
+  - `trainer=phasea_tts_repair`
+  - `experiment=phasea_tts_repair_u3`
+- Unified U0:
+  - `data=unified_phasea_clean100_holdout`
+  - `model=unified_shared_trunk`
+  - `trainer=phasea_unified`
+  - `experiment=phasea_unified_shared_trunk`
 
-ASR-only and TTS-only remain required anchor baselines and should stay healthy before interpreting any unified comparison.
+ASR-only and TTS-only remain required anchor baselines. Unified U0 is now a deferred resume target rather than the current launch priority.
 
 ## U1 TTS Repair Track
 
@@ -121,7 +146,7 @@ Interpretation rule for this milestone:
 - if the frozen external SpeechT5 control is intelligible on this eval stack while our row still fails free-running intelligibility, reduce architectural drift before inventing more custom TTS variants
 - the external SpeechT5 control remains eval-only and does not participate in training
 
-## Official Phase A Launcher
+## Legacy Phase A U0 Launcher Reference
 
 ```bash
 ASR_TRAIN_ROOT=/data0/determined/users/andywu/data/raw/LibriSpeech/train \
@@ -130,7 +155,7 @@ TTS_ROOT=/data0/determined/users/andywu/data/raw/LibriTTS_R/train \
 scripts/launch_phasea_u0_orchestrator.sh
 ```
 
-Default `PHASEA_U0_MODE=serial` remains the official Phase A workflow. It launches the anchor baselines concurrently, waits for both anchor stages and their evals to finish cleanly, then launches unified:
+`PHASEA_U0_MODE=serial` remains the historical U0 workflow. It launches the anchor baselines concurrently, waits for both anchor stages and their evals to finish cleanly, then launches unified:
 
 - `asr_only` on GPU 2 to `80000` steps, then held-out eval
 - `tts_only` on GPU 3 to `100000` steps, then held-out eval
@@ -160,7 +185,7 @@ Gate mode still launches ASR on GPU 2 and TTS on GPU 3 concurrently. It uses bou
 
 If an isolated worktree needs an explicit holdout manifest path, set `TTS_HOLDOUT_MANIFEST=/abs/path/to/libritts_train_clean_100_phasea_holdout.tsv`; the launcher forwards it to both the TTS-only and unified Phase A leaves.
 
-`scripts/run_phasea_u0_reset.sh` remains the broader reset/ablation batch launcher. Use `launch_phasea_u0_orchestrator.sh` when you want the official Phase A workflow or the bounded gate-mode handoff path.
+`scripts/run_phasea_u0_reset.sh` remains the broader reset/ablation batch launcher. Treat both launchers as legacy U0 orchestration helpers while repaired `tts_only` is the active gating milestone.
 
 ## Evaluation Notes
 

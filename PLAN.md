@@ -1,22 +1,41 @@
-# Phase A Reset Plan
+# Current Project Plan
+
+## Stage Status
+
+The project has completed the first full Phase A / U0 cycle and is now in the repaired-TTS recovery stage.
+
+Current checkpoint:
+
+- ASR anchor is usable enough to keep moving
+- external SpeechT5 control validates the current TTS eval stack
+- U2 failure mode is understood as free-running over-generation
+- U3 repaired `tts_only` is the active launch path
+- canonical `300M` unified comparison remains implemented but deferred
 
 ## Source Of Truth
 
-- Active design: [docs/plans/2026-03-12-espnet2-phasea-reset-design.md](/data0/determined/users/andywu/workplace/docs/plans/2026-03-12-espnet2-phasea-reset-design.md)
-- Active docs: [README.md](/data0/determined/users/andywu/workplace/README.md), [docs/research_plan.md](/data0/determined/users/andywu/workplace/docs/research_plan.md), [docs/technical_design.md](/data0/determined/users/andywu/workplace/docs/technical_design.md), [docs/implementation_runbook.md](/data0/determined/users/andywu/workplace/docs/implementation_runbook.md), [docs/ablation_matrix.md](/data0/determined/users/andywu/workplace/docs/ablation_matrix.md)
+- [README.md](README.md)
+- [docs/research_plan.md](docs/research_plan.md)
+- [docs/technical_design.md](docs/technical_design.md)
+- [docs/implementation_runbook.md](docs/implementation_runbook.md)
+- [docs/ablation_matrix.md](docs/ablation_matrix.md)
+- [docs/legacy/phasea_u0_stage_summary.md](docs/legacy/phasea_u0_stage_summary.md)
+- [docs/legacy/phasea_u0_tts_failure_analysis.md](docs/legacy/phasea_u0_tts_failure_analysis.md)
 
-## Phase A
+## Active Work
 
-- Build usable single-task baselines first: `asr_only`, `tts_only`
-- Push `unified_shared_trunk` to the same held-out usable regime
-- Use explicit train/eval splits, checkpointed readouts, and saved artifacts by default
-
-## Phase B
-
-- Reopen `unified_factorized_content_only` and `unified_full_share`
-- Reopen `grl_scale`, injection position, and staged/ramped schedules only after Phase A success
+1. Preserve the Phase A/U0 evidence and keep the workspace/source-of-truth clean.
+2. Repair the TTS path through the current U3 row:
+   - SpeechT5-faithful small model
+   - continuous same-speaker conditioning
+   - guided attention
+   - explicit external control comparison
+3. Evaluate U3 staged checkpoints against:
+   - external SpeechT5 control
+   - U2 repaired rows
+4. Resume unified work only after repaired `tts_only` is intelligible enough to support a fair mechanism study.
 
 ## Archive Policy
 
-- Historical proxy-first and stronger-validation material now lives under `docs/legacy/`, `scripts/legacy/`, and `outputs/legacy/`
-- Those materials are preserved for reproducibility, not active planning
+- legacy historical material stays under `docs/legacy/` and `scripts/legacy/`
+- current experiment evidence must not be deleted during cleanup
