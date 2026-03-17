@@ -4,7 +4,7 @@ import torch
 from torch import nn
 
 from src.models.baselines.speaker_embeddings import compute_continuous_speaker_embeddings
-from src.models.baselines.tts_speecht5_common import lengths_to_attention_mask, mask_spectrogram_labels
+from src.models.baselines.tts_speecht5_common import lengths_to_attention_mask, prepare_speecht5_spectrogram_labels
 
 
 class TTSSpeechT5FaithfulU3Model(nn.Module):
@@ -131,7 +131,11 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
             input_ids=text_tokens,
             attention_mask=attention_mask,
             speaker_embeddings=speaker_embeddings,
-            labels=mask_spectrogram_labels(mel, mel_lens),
+            labels=prepare_speecht5_spectrogram_labels(
+                mel,
+                mel_lens,
+                reduction_factor=int(self.model.config.reduction_factor),
+            ),
             return_dict=True,
         )
         return {
