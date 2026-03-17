@@ -6,6 +6,7 @@ class ModelSpec:
     name: str
     family: str
     description: str
+    supports_checkpointless_evaluate: bool = False
 
 
 MODEL_SPECS = {
@@ -25,6 +26,7 @@ MODEL_SPECS = {
         "tts_speecht5_external_control",
         "tts_only",
         "Frozen external Hugging Face SpeechT5 control baseline with continuous speaker embeddings.",
+        supports_checkpointless_evaluate=True,
     ),
     "tts_speecht5_faithful_u3": ModelSpec(
         "tts_speecht5_faithful_u3",

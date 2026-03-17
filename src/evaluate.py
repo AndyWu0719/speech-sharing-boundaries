@@ -3,7 +3,7 @@ from omegaconf import DictConfig
 
 from src.models.registry import get_model_spec
 from src.tasks.asr_task import resolve_asr_checkpoint_path, run_asr_evaluation
-from src.tasks.tts_task import resolve_tts_checkpoint_path, run_tts_evaluation
+from src.tasks.tts_task import run_tts_evaluation, tts_evaluation_is_runnable
 from src.tasks.registry import get_task_spec
 from src.tasks.unified_task import resolve_unified_checkpoint_path, run_unified_evaluation
 from src.utils.runtime import build_run_summary, render_summary
@@ -16,7 +16,7 @@ def run(cfg: DictConfig) -> str:
     summary = dict(build_run_summary(cfg, stage="evaluate"))
     if str(cfg.task.name) == "asr_only" and resolve_asr_checkpoint_path(cfg) is not None:
         summary.update({key: str(value) for key, value in run_asr_evaluation(cfg).items()})
-    if str(cfg.task.name) == "tts_only" and resolve_tts_checkpoint_path(cfg) is not None:
+    if str(cfg.task.name) == "tts_only" and tts_evaluation_is_runnable(cfg):
         summary.update({key: str(value) for key, value in run_tts_evaluation(cfg).items()})
     checkpoint_path = resolve_unified_checkpoint_path(cfg)
     if str(cfg.task.family) == "unified" and checkpoint_path is not None:

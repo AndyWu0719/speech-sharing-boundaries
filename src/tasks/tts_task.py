@@ -28,6 +28,7 @@ from src.evaluation.tts_metrics import (
     trim_reference_mels,
     trim_generated_mels,
 )
+from src.models.registry import get_model_spec
 from src.models.baselines.tts_mel import TTSMelModel
 from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
@@ -41,6 +42,11 @@ def resolve_tts_checkpoint_path(cfg: DictConfig) -> Path | None:
     if checkpoint_path in (None, "", "null"):
         return None
     return Path(str(checkpoint_path))
+
+
+def tts_evaluation_is_runnable(cfg: DictConfig) -> bool:
+    model_spec = get_model_spec(str(cfg.model.name))
+    return resolve_tts_checkpoint_path(cfg) is not None or model_spec.supports_checkpointless_evaluate
 
 
 def _resolve_device() -> torch.device:
@@ -534,7 +540,7 @@ def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path | None) -> Pat
 
 def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     device = _resolve_device()
-    if str(cfg.model.name) == "tts_speecht5_external_control":
+    if get_model_spec(str(cfg.model.name)).supports_checkpointless_evaluate:
         task = TTSTask(cfg)
         model = task.build_model().to(device)
         checkpoint_path = None

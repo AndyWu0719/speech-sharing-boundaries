@@ -182,6 +182,7 @@ def test_tts_speecht5_external_control_eval_leaf_composes() -> None:
     assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
     assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
     assert cfg.experiment.checkpoint_path in (None, "null")
+    assert get_model_spec("tts_speecht5_external_control").supports_checkpointless_evaluate is True
 
 
 def test_tts_speecht5_faithful_u3_leaves_compose_with_tts_task() -> None:
@@ -223,7 +224,6 @@ def test_tts_speecht5_faithful_u3_model_builds_with_guided_attention_and_paramet
     assert getattr(model, "uses_guided_attention_loss", False) is True
     assert getattr(model, "uses_native_train_loss", False) is True
     assert get_model_spec("tts_speecht5_faithful_u3").family == "tts_only"
-
 
 def test_phasea_tts_repair_trainer_encodes_warmup_decay_defaults_for_u2() -> None:
     cfg = compose_config(

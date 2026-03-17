@@ -4,6 +4,7 @@ import torch
 import torchaudio
 from hydra import compose, initialize_config_dir
 
+from src import evaluate
 from src.tasks.tts_task import TTSTask, run_tts_evaluation
 
 
@@ -318,3 +319,56 @@ def test_run_tts_faithful_u3_evaluation_reports_teacher_forced_and_free_running_
     assert summary["teacher_forced_tts_asr_wer"] < summary["free_running_tts_asr_wer"]
     assert summary["teacher_forced_tts_waveform_backend"] == "speecht5_hifigan"
     assert summary["free_running_tts_waveform_backend"] == "speecht5_hifigan"
+
+
+def test_evaluate_run_reaches_checkpoint_backed_tts_only_eval(monkeypatch, tmp_path: Path) -> None:
+    checkpoint_path = tmp_path / "tts_eval.pt"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts",
+        "model=tts_mel",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "trainer.max_steps=1",
+        f"experiment.checkpoint_path={checkpoint_path}",
+    )
+    captured: list[str] = []
+    monkeypatch.setattr(
+        evaluate,
+        "run_tts_evaluation",
+        lambda cfg: captured.append(str(cfg.model.name)) or {"status": "completed", "tts_probe_metric": 1.0},
+    )
+    monkeypatch.setattr(evaluate, "log_run_summary_to_wandb", lambda cfg, stage, summary: None)
+
+    output = evaluate.run(cfg)
+
+    assert captured == ["tts_mel"]
+    assert "status: completed" in output
+    assert "tts_probe_metric: 1.0" in output
+
+
+def test_evaluate_run_reaches_checkpointless_external_control_tts_eval(monkeypatch, tmp_path: Path) -> None:
+    artifact_root = tmp_path / "external_control_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_clean100_holdout_repair_u3",
+        "model=tts_speecht5_external_control",
+        "experiment=phasea_tts_speecht5_control_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "trainer.max_steps=1",
+        f"experiment.artifact_root={artifact_root}",
+    )
+    captured: list[str] = []
+    monkeypatch.setattr(
+        evaluate,
+        "run_tts_evaluation",
+        lambda cfg: captured.append(str(cfg.model.name)) or {"status": "completed", "tts_probe_metric": 1.0},
+    )
+    monkeypatch.setattr(evaluate, "log_run_summary_to_wandb", lambda cfg, stage, summary: None)
+
+    output = evaluate.run(cfg)
+
+    assert captured == ["tts_speecht5_external_control"]
+    assert "status: completed" in output
+    assert "tts_probe_metric: 1.0" in output
