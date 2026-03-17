@@ -79,6 +79,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.exclude_utterance_ids = self._load_excluded_utterance_ids(exclude_manifest)
         self._chapter_manifest_cache: dict[Path, dict[str, str]] = {}
         self.filtered_overlength_count = 0
+        self.filtered_missing_reference_count = 0
         if self.overlength_policy not in {"error", "filter"}:
             raise ValueError(f"Unsupported LibriTTS overlength_policy: {self.overlength_policy}")
         if mel_backend == "default":
@@ -140,6 +141,19 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.reference_pool_by_speaker: dict[str, list[Path]] = {}
         for speaker_key, audio_path, _ in self.reference_items:
             self.reference_pool_by_speaker.setdefault(speaker_key, []).append(audio_path)
+        if self.reference_mode == "same_speaker_audio":
+            self.items = self._filter_same_speaker_reference_items(self.items)
+            if not self.items:
+                raise ValueError(
+                    "No LibriTTS utterances remain after same-speaker reference eligibility filtering for "
+                    f"reference_splits={self.reference_splits}. Phase-A holdout exclusion may have removed the only "
+                    "different-utterance references for low-count speakers."
+                )
+            speakers = sorted({speaker_key for speaker_key, _, _ in self.items})
+            self.speaker_to_id = {
+                speaker_key: self._stable_speaker_id(speaker_key, fallback_index=index)
+                for index, speaker_key in enumerate(speakers)
+            }
 
     def _normalize_splits(self, split: str | Iterable[str]) -> tuple[str, ...]:
         if isinstance(split, str):
@@ -294,6 +308,19 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         if speaker_key.isdigit():
             return int(speaker_key)
         return fallback_index
+
+    def _has_same_speaker_reference(self, *, speaker_key: str, utterance_id: str) -> bool:
+        candidates = self.reference_pool_by_speaker.get(speaker_key, [])
+        return any(candidate.stem != utterance_id for candidate in candidates)
+
+    def _filter_same_speaker_reference_items(self, items: list[tuple[str, Path, str]]) -> list[tuple[str, Path, str]]:
+        filtered_items: list[tuple[str, Path, str]] = []
+        for speaker_key, audio_path, text in items:
+            if self._has_same_speaker_reference(speaker_key=speaker_key, utterance_id=audio_path.stem):
+                filtered_items.append((speaker_key, audio_path, text))
+            else:
+                self.filtered_missing_reference_count += 1
+        return filtered_items
 
     def __len__(self) -> int:
         return len(self.items)

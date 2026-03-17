@@ -110,6 +110,7 @@ U3 keeps the practical `100M` to `180M` band but reduces the highest-value Speec
 - default serious speaker conditioning is continuous, from same-speaker reference audio
 - the U3 data leaves use `reference_mode=same_speaker_audio`
 - holdout eval uses `reference_splits=[train-clean-100]` so the reference utterance stays same-speaker but different-utterance, without target leakage
+- same-speaker reference eligibility is enforced at LibriTTS dataset-scan time; phase-A holdout can filter a few low-count speakers out of the U3 train set when no different same-speaker reference remains
 - guided attention loss is enabled
 - U3 train consumes the native SpeechT5 model-provided loss path; it does not add the repo-local mel/length/stop bundle on top
 - U3 train uses the same SpeechT5-aligned spectrogram-label preparation as the external control path, so odd-length targets are padded to the reduction-factor boundary before native loss computation

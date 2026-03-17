@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torchaudio
 from hydra import compose, initialize_config_dir
@@ -61,6 +62,53 @@ def test_libritts_same_speaker_audio_reference_uses_different_utterance(tmp_path
     assert item.ref_audio is not None
     assert item.ref_audio.ndim == 1
     assert not torch.allclose(item.ref_audio[: min(item.ref_audio.numel(), target_audio.numel())], target_audio.squeeze(0)[: min(item.ref_audio.numel(), target_audio.numel())])
+
+
+def test_libritts_same_speaker_audio_filters_items_without_different_reference_after_exclusion(tmp_path: Path) -> None:
+    corpus_root = _build_same_speaker_reference_libritts(tmp_path / "libritts")
+    manifest_path = tmp_path / "holdout.tsv"
+    manifest_path.write_text("utterance_id\tsplit\n41_12_000002\ttrain-clean-100\n")
+
+    dataset = LibriTTSDataset(
+        corpus_root,
+        split="train-clean-100",
+        sample_rate_hz=16000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend="speecht5_tts",
+        reference_mode="same_speaker_audio",
+        reference_splits=("train-clean-100",),
+        exclude_manifest=manifest_path,
+    )
+
+    utterance_ids = [dataset[index].utterance_id for index in range(len(dataset))]
+    assert utterance_ids == ["42_15_000001", "42_15_000002"]
+    assert getattr(dataset, "filtered_missing_reference_count", 0) == 1
+
+
+def test_libritts_same_speaker_audio_raises_early_if_no_valid_references_remain(tmp_path: Path) -> None:
+    corpus_root = _build_same_speaker_reference_libritts(tmp_path / "libritts")
+    manifest_path = tmp_path / "holdout.tsv"
+    manifest_path.write_text(
+        "utterance_id\tsplit\n41_12_000002\ttrain-clean-100\n42_15_000001\ttrain-clean-100\n42_15_000002\ttrain-clean-100\n"
+    )
+
+    with pytest.raises(ValueError, match="No LibriTTS utterances remain after same-speaker reference eligibility filtering"):
+        LibriTTSDataset(
+            corpus_root,
+            split="train-clean-100",
+            sample_rate_hz=16000,
+            n_fft=1024,
+            hop_length=256,
+            win_length=1024,
+            n_mels=80,
+            mel_backend="speecht5_tts",
+            reference_mode="same_speaker_audio",
+            reference_splits=("train-clean-100",),
+            exclude_manifest=manifest_path,
+        )
 
 
 def test_run_external_speecht5_control_eval_reports_diagnostics(monkeypatch, tmp_path: Path) -> None:
