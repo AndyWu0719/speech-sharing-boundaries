@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -355,6 +356,68 @@ def test_tts_faithful_u3_teacher_forced_labels_align_to_reduction_factor(monkeyp
     assert torch.all(fake_model.last_labels[:, 5:, :] == -100.0)
     assert output["mel"].shape == mel.shape
     assert torch.isclose(output["loss"], torch.tensor(0.75))
+
+
+def test_tts_faithful_u3_generate_enforces_cap_before_hf_positional_overrun() -> None:
+    class FakeSpeechT5Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = SimpleNamespace(reduction_factor=2)
+            self.last_maxlenratio = None
+            self.last_minlenratio = None
+
+        def generate(
+            self,
+            input_ids: torch.Tensor,
+            *,
+            attention_mask: torch.Tensor,
+            speaker_embeddings: torch.Tensor,
+            threshold: float,
+            minlenratio: float,
+            maxlenratio: float,
+            return_output_lengths: bool,
+        ):
+            assert return_output_lengths is True
+            self.last_minlenratio = float(minlenratio)
+            self.last_maxlenratio = float(maxlenratio)
+            decoder_step_cap = math.ceil(7 / self.config.reduction_factor)
+            derived_step_cap = int(input_ids.shape[1] * maxlenratio / self.config.reduction_factor)
+            if derived_step_cap > decoder_step_cap:
+                raise RuntimeError(
+                    "The size of tensor a (2561) must match the size of tensor b (2560) at non-singleton dimension 1"
+                )
+            frames = decoder_step_cap * self.config.reduction_factor
+            return (
+                torch.zeros(input_ids.shape[0], frames, 80, device=input_ids.device),
+                [frames] * input_ids.shape[0],
+            )
+
+    fake_model = FakeSpeechT5Model()
+    model = TTSSpeechT5FaithfulU3Model.__new__(TTSSpeechT5FaithfulU3Model)
+    torch.nn.Module.__init__(model)
+    model.speaker_embedding_dim = 8
+    model.speaker_embedding_backend = "debug_constant"
+    model.stop_threshold = 0.5
+    model.minlenratio = 0.0
+    model.maxlenratio = 20.0
+    model.max_speech_positions = 7
+    model.sample_rate_hz = 16000
+    model.uses_guided_attention_loss = True
+    model.model = fake_model
+
+    output = model.generate(
+        text_tokens=torch.tensor([[1, 2, 3, 0, 0]], dtype=torch.long),
+        text_lens=torch.tensor([3], dtype=torch.long),
+        speaker_id=torch.tensor([1], dtype=torch.long),
+        ref_audio=torch.randn(1, 3200),
+        ref_audio_lens=torch.tensor([3200], dtype=torch.long),
+    )
+
+    assert fake_model.last_maxlenratio is not None
+    assert math.isclose(fake_model.last_maxlenratio, 1.6, rel_tol=0.0, abs_tol=1e-6)
+    assert fake_model.last_minlenratio == 0.0
+    assert output["mel"].shape == (1, 7, 80)
+    assert torch.equal(output["predicted_mel_lens"], torch.tensor([7], dtype=torch.long))
 
 
 def test_tts_faithful_u3_narrow_train_and_eval_path(monkeypatch, tmp_path: Path) -> None:

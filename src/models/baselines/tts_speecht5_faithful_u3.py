@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import nn
 
@@ -105,6 +107,19 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
             device=device,
         )
 
+    def _resolve_generate_length_controls(self, *, text_sequence_length: int, max_frames: int | None) -> tuple[int, float, float]:
+        frame_cap = self.max_speech_positions if max_frames is None else min(int(max_frames), self.max_speech_positions)
+        if frame_cap <= 0:
+            raise ValueError("U3 SpeechT5-faithful TTS generate requires a positive frame cap")
+        reduction_factor = int(self.model.config.reduction_factor)
+        decoder_step_cap = max(1, math.ceil(frame_cap / reduction_factor))
+        effective_maxlenratio = min(
+            float(self.maxlenratio),
+            (decoder_step_cap * reduction_factor) / max(int(text_sequence_length), 1),
+        )
+        effective_minlenratio = min(float(self.minlenratio), effective_maxlenratio)
+        return frame_cap, effective_minlenratio, effective_maxlenratio
+
     def forward(
         self,
         *,
@@ -162,17 +177,20 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
             ref_audio_lens=ref_audio_lens,
             device=text_tokens.device,
         )
+        frame_cap, effective_minlenratio, effective_maxlenratio = self._resolve_generate_length_controls(
+            text_sequence_length=text_tokens.shape[1],
+            max_frames=max_frames,
+        )
         spectrograms, lengths = self.model.generate(
             text_tokens,
             attention_mask=attention_mask,
             speaker_embeddings=speaker_embeddings,
             threshold=self.stop_threshold,
-            minlenratio=self.minlenratio,
-            maxlenratio=self.maxlenratio,
+            minlenratio=effective_minlenratio,
+            maxlenratio=effective_maxlenratio,
             return_output_lengths=True,
         )
         predicted_mel_lens = torch.tensor(lengths, dtype=torch.long, device=text_tokens.device)
-        frame_cap = self.max_speech_positions if max_frames is None else min(int(max_frames), self.max_speech_positions)
         spectrograms = spectrograms[:, :frame_cap, :]
         predicted_mel_lens = predicted_mel_lens.clamp_max(frame_cap)
         return {

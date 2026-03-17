@@ -139,6 +139,7 @@ U3 keeps the practical `100M` to `180M` band but reduces the highest-value Speec
 - guided attention loss is enabled
 - U3 train consumes the native SpeechT5 model-provided loss path; it does not add the repo-local mel/length/stop bundle on top
 - U3 train uses the same SpeechT5-aligned spectrogram-label preparation as the external control path, so odd-length targets are padded to the reduction-factor boundary before native loss computation
+- U3 free-running eval now translates the frame cap into SpeechT5 generate-time length controls before calling HF generate, so the old 20k checkpoint positional-overrun crash class does not survive to post-hoc truncation
 - the spectrogram/vocoder contract switches to `speecht5_tts` plus `speecht5_hifigan`
 
 Interpretation rule for this milestone:
