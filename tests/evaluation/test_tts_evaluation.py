@@ -4,6 +4,7 @@ from pathlib import Path
 import torch
 import torchaudio
 from hydra import compose, initialize_config_dir
+from torch import nn
 
 from src import evaluate
 from src.tasks.tts_task import TTSTask, run_tts_evaluation
@@ -102,6 +103,130 @@ def test_run_tts_evaluation_emits_intelligibility_and_quality_metrics(monkeypatc
     assert summary["tts_artifact_count"] >= 1
     assert Path(str(summary["tts_artifact_root"])).exists()
     assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
+
+
+def test_run_tts_evaluation_prioritizes_explicit_checkpoint_over_checkpointless_u4a_support(
+    monkeypatch, tmp_path: Path
+) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "u4a_step2000.pt"
+    artifact_root = tmp_path / "u4a_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_clean100_holdout_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_u4a_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=1",
+        "data.num_workers=0",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        "data.eval_split=train-clean-100",
+        "experiment.eval_batches=1",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+        "experiment.tts_artifact_examples=0",
+        "experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+        "experiment.tts_waveform_backend=speecht5_hifigan",
+    )
+
+    class FakeWarmstartCheckpointModel(nn.Module):
+        uses_native_train_loss = True
+        uses_processor_texts = True
+
+        def eval(self):
+            return self
+
+        def to(self, device):
+            return self
+
+        def forward(
+            self,
+            *,
+            text_tokens: torch.Tensor,
+            text_lens: torch.Tensor,
+            mel_lens: torch.Tensor | None,
+            speaker_id: torch.Tensor,
+            texts: list[str] | None = None,
+            ref_audio: torch.Tensor | None = None,
+            ref_audio_lens: torch.Tensor | None = None,
+            ref_mel: torch.Tensor | None = None,
+            ref_mel_lens: torch.Tensor | None = None,
+            mel: torch.Tensor | None = None,
+        ) -> dict[str, torch.Tensor]:
+            del text_tokens, text_lens, speaker_id, texts, ref_audio, ref_audio_lens, ref_mel, ref_mel_lens
+            assert mel is not None
+            assert mel_lens is not None
+            return {
+                "mel": mel.clone(),
+                "loss": torch.zeros((), device=mel.device),
+            }
+
+        def generate(
+            self,
+            *,
+            text_tokens: torch.Tensor,
+            text_lens: torch.Tensor,
+            speaker_id: torch.Tensor,
+            texts: list[str] | None = None,
+            ref_audio: torch.Tensor | None = None,
+            ref_audio_lens: torch.Tensor | None = None,
+            ref_mel: torch.Tensor | None = None,
+            ref_mel_lens: torch.Tensor | None = None,
+            max_frames: int | None = None,
+        ) -> dict[str, torch.Tensor]:
+            del text_tokens, text_lens, speaker_id, ref_audio, ref_audio_lens, ref_mel, ref_mel_lens
+            assert texts is not None
+            assert max_frames is None or max_frames > 0
+            batch_size = len(texts)
+            predicted_mel_lens = torch.full((batch_size,), 12, dtype=torch.long)
+            return {
+                "mel": torch.zeros(batch_size, 12, 80),
+                "predicted_mel_lens": predicted_mel_lens,
+            }
+
+    real_task = TTSTask(cfg)
+    loaded_paths: list[Path] = []
+
+    monkeypatch.setattr(
+        "src.tasks.tts_task.load_tts_checkpoint",
+        lambda cfg, device=None: (
+            loaded_paths.append(Path(str(cfg.experiment.checkpoint_path)))
+            or (
+                real_task,
+                FakeWarmstartCheckpointModel(),
+                {
+                    "completed_steps": 2000,
+                    "task_name": str(cfg.task.name),
+                    "model_name": str(cfg.model.name),
+                },
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        TTSTask,
+        "build_model",
+        lambda self: (_ for _ in ()).throw(
+            AssertionError("checkpointless build_model path should not run when experiment.checkpoint_path is set")
+        ),
+    )
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
+        lambda: (lambda spectrogram: torch.ones(spectrogram.shape[0], 2560)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.tasks.tts_task.summarize_generated_tts_outputs",
+        lambda *args, **kwargs: {"tts_asr_backend": "debug_constant_blank_asr", "tts_asr_wer": 1.0, "tts_asr_cer": 1.0},
+    )
+
+    summary = run_tts_evaluation(cfg)
+
+    assert loaded_paths == [checkpoint_path]
+    assert summary["status"] == "completed"
+    assert summary["checkpoint_path"] == str(checkpoint_path)
+    assert summary["checkpoint_step"] == 2000.0
 
 
 def test_run_tts_repair_evaluation_uses_hifigan_waveform_backend(monkeypatch, tmp_path: Path) -> None:

@@ -660,16 +660,15 @@ def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path | None) -> Pat
 
 def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     device = _resolve_device()
-    if get_model_spec(str(cfg.model.name)).supports_checkpointless_evaluate:
+    checkpoint_path = resolve_tts_checkpoint_path(cfg)
+    if checkpoint_path is not None:
+        task, model, checkpoint = load_tts_checkpoint(cfg, device=device)
+    elif get_model_spec(str(cfg.model.name)).supports_checkpointless_evaluate:
         task = TTSTask(cfg)
         model = task.build_model().to(device)
-        checkpoint_path = None
         checkpoint = {"completed_steps": 0}
     else:
-        checkpoint_path = resolve_tts_checkpoint_path(cfg)
-        if checkpoint_path is None:
-            raise ValueError("TTS evaluation requires experiment.checkpoint_path")
-        task, model, checkpoint = load_tts_checkpoint(cfg, device=device)
+        raise ValueError("TTS evaluation requires experiment.checkpoint_path")
     model.eval()
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
     artifact_root = _resolve_artifact_root(cfg, checkpoint_path)

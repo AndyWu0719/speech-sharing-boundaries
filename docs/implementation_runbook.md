@@ -165,6 +165,7 @@ U4a design contract:
 - use `freeze_backbone=true` plus explicit `model.trainable_modules` for the first limited-finetune stage
 - reserve `model.future_unfreeze_modules` as the clean surface for later partial unfreeze; do not treat it as active in the first dry-run batch
 - allow checkpointless eval through the standard `python -m src.evaluate` entrypoint because the row can be instantiated directly from pretrained cache
+- TTS eval precedence is now explicit: if `experiment.checkpoint_path` is set, that checkpoint is loaded and evaluated; checkpointless eval is used only when no checkpoint path is provided
 - if `experiment.artifact_root` is omitted for checkpointless U4 eval, artifacts default to `outputs/<experiment>_<model>_artifacts`
 - the `speecht5_tts` mel backend now honors the same offline/cache contract as warm-start model loading through `data.speecht5_processor_name_or_path`, `data.speecht5_local_files_only`, and `data.speecht5_cache_dir`
 
