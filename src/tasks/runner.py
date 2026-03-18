@@ -17,6 +17,7 @@ _TASK_RUNNER_FACTORIES: dict[str, TaskRunnerFactory | None] = {
     "unified_shared_trunk": UnifiedTask,
     "unified_factorized": UnifiedTask,
     "unified_factorized_content_only": UnifiedTask,
+    "unified_speecht5_u1_factorized": UnifiedTask,
 }
 
 

@@ -1,3 +1,4 @@
+# Deprecated compatibility alias for historical U4a staged evals.
 name: phasea_tts_warmstart_u4a_eval
 dry_run: false
 multitask_sampling: alternating

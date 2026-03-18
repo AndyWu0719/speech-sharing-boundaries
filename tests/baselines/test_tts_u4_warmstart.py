@@ -143,16 +143,16 @@ def test_libritts_speecht5_mel_backend_honors_explicit_processor_cache_contract(
     assert item.mel.shape[1] == 80
 
 
-def test_tts_speecht5_warmstart_u4a_builds_with_processor_texts_and_freeze_controls(monkeypatch) -> None:
+def test_tts_speecht5_warmstart_a1_builds_with_processor_texts_and_freeze_controls(monkeypatch) -> None:
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
     )
 
-    from src.models.baselines import tts_speecht5_warmstart_u4a as warmstart_module
+    from src.models.baselines import tts_speecht5_warmstart_a1 as warmstart_module
 
     class FakeProcessor:
         pass
@@ -183,8 +183,8 @@ def test_tts_speecht5_warmstart_u4a_builds_with_processor_texts_and_freeze_contr
         model_calls.append((name_or_path, local_files_only, cache_dir))
         return FakeBackbone()
 
-    monkeypatch.setattr(warmstart_module, "_load_u4_speecht5_processor", fake_load_processor)
-    monkeypatch.setattr(warmstart_module, "_load_u4_speecht5_model", fake_load_model)
+    monkeypatch.setattr(warmstart_module, "_load_a1_tts_speecht5_processor", fake_load_processor)
+    monkeypatch.setattr(warmstart_module, "_load_a1_tts_speecht5_model", fake_load_model)
 
     model = TTSTask(cfg).build_model()
 
@@ -205,9 +205,9 @@ def test_tts_task_reuses_dataset_instance_across_epochs_when_enabled(monkeypatch
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
         f"data.dataset_root={tmp_path / 'libritts'}",
     )
     task = TTSTask(cfg)
@@ -233,18 +233,18 @@ def test_tts_task_dataset_reuse_preserves_real_dataset_semantics(tmp_path: Path)
     reuse_cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
         f"data.dataset_root={corpus_root}",
         "data.reuse_dataset_instance_across_epochs=true",
     )
     no_reuse_cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
         f"data.dataset_root={corpus_root}",
         "data.reuse_dataset_instance_across_epochs=false",
     )
@@ -262,9 +262,9 @@ def test_tts_task_worker_only_dataloader_tuning_is_omitted_when_num_workers_zero
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
         f"data.dataset_root={tmp_path / 'libritts'}",
         "data.num_workers=0",
         "data.persistent_workers=true",
@@ -285,9 +285,9 @@ def test_tts_task_rejects_non_positive_prefetch_factor_when_workers_enabled(tmp_
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
         f"data.dataset_root={tmp_path / 'libritts'}",
         "data.num_workers=2",
         "data.prefetch_factor=0",
@@ -300,14 +300,14 @@ def test_tts_task_rejects_non_positive_prefetch_factor_when_workers_enabled(tmp_
         )
 
 
-def test_tts_warmstart_u4a_one_step_train_smoke_uses_native_loss_and_updates_parameters(monkeypatch, tmp_path: Path) -> None:
+def test_tts_warmstart_a1_one_step_train_smoke_uses_native_loss_and_updates_parameters(monkeypatch, tmp_path: Path) -> None:
     corpus_root = _build_u4_libritts_fixture(tmp_path / "libritts")
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_a1",
         f"data.dataset_root={corpus_root}",
         "data.batch_size=1",
         "data.num_workers=0",
@@ -317,7 +317,7 @@ def test_tts_warmstart_u4a_one_step_train_smoke_uses_native_loss_and_updates_par
         "trainer.warmup_steps=0",
     )
 
-    from src.models.baselines import tts_speecht5_warmstart_u4a as warmstart_module
+    from src.models.baselines import tts_speecht5_warmstart_a1 as warmstart_module
 
     processor_calls: list[tuple[str, ...]] = []
     fake_backbones: list[torch.nn.Module] = []
@@ -356,12 +356,12 @@ def test_tts_warmstart_u4a_one_step_train_smoke_uses_native_loss_and_updates_par
 
     monkeypatch.setattr(
         warmstart_module,
-        "_load_u4_speecht5_processor",
+        "_load_a1_tts_speecht5_processor",
         lambda name_or_path, *, local_files_only, cache_dir: FakeProcessor(),
     )
     monkeypatch.setattr(
         warmstart_module,
-        "_load_u4_speecht5_model",
+        "_load_a1_tts_speecht5_model",
         lambda name_or_path, *, local_files_only, cache_dir: (fake_backbones.append(FakeBackbone()) or fake_backbones[-1]),
     )
 
@@ -389,13 +389,13 @@ def test_tts_warmstart_u4a_one_step_train_smoke_uses_native_loss_and_updates_par
     assert fake_backbones[0].last_labels.shape[1] % 2 == 0
 
 
-def test_evaluate_run_reaches_checkpointless_u4_eval(monkeypatch, tmp_path: Path) -> None:
+def test_evaluate_run_reaches_checkpointless_a1_tts_eval(monkeypatch, tmp_path: Path) -> None:
     corpus_root = _build_u4_libritts_fixture(tmp_path / "libritts")
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_phasea_clean100_holdout_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
-        "experiment=phasea_tts_warmstart_u4a_eval",
+        "model=tts_speecht5_warmstart_a1",
+        "experiment=phasea_tts_warmstart_a1_eval",
         "runtime=single_gpu",
         "logging.mode=disabled",
         "data.batch_size=1",
@@ -466,7 +466,7 @@ def test_evaluate_run_reaches_checkpointless_u4_eval(monkeypatch, tmp_path: Path
     original_build_model = TTSTask.build_model
 
     def patched_build_model(self):
-        if str(self.cfg.model.name) == "tts_speecht5_warmstart_u4a":
+        if str(self.cfg.model.name) == "tts_speecht5_warmstart_a1":
             return FakeWarmstartModel()
         return original_build_model(self)
 
@@ -487,4 +487,4 @@ def test_evaluate_run_reaches_checkpointless_u4_eval(monkeypatch, tmp_path: Path
     assert "status: completed" in summary
     assert "model_family: tts_only" in summary
     assert "checkpoint_path: " in summary
-    assert "tts_artifact_root: outputs/phasea_tts_warmstart_u4a_eval_tts_speecht5_warmstart_u4a_artifacts" in summary
+    assert "tts_artifact_root: outputs/phasea_tts_warmstart_a1_eval_tts_speecht5_warmstart_a1_artifacts" in summary

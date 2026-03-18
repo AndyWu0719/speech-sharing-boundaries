@@ -13,8 +13,8 @@ Current checkpoint summary:
 - external SpeechT5 control validates the TTS eval stack and shows non-floor free-running intelligibility
 - U2 showed teacher-forced learning but failed free-running with severe over-generation
 - U3 scratch SpeechT5-faithful repair is a no-go and is preserved as historical evidence
-- U4a warm-start `tts_only` is now the active TTS baseline
-- canonical Phase B comparison is therefore deferred until the U4a-style pretrained-compatible chassis is reused on the unified side
+- A1-TTS warm-start `tts_only` is now the active TTS baseline
+- canonical Phase B comparison is therefore deferred until the A1-TTS pretrained-compatible chassis is reused on the unified side
 
 See also:
 
@@ -35,12 +35,12 @@ See also:
 - pretrained-compatible anchor-prep row: `task=asr_only`, `model=asr_speecht5_warmstart_a1`
 - role:
   - keep `asr_ctc` as the small/fast guardrail
-  - prepare an official SpeechT5-family ASR anchor so the next unified phase does not inherit a backbone-family mismatch against U4a
+  - prepare an official SpeechT5-family ASR anchor so the next unified phase does not inherit a backbone-family mismatch against A1-TTS
 
 ### Phase A0.5: TTS Repair Evidence And Pretrained Baseline
 
 - external control row: `task=tts_only`, `model=tts_speecht5_external_control`
-- active TTS baseline row: `task=tts_only`, `model=tts_speecht5_warmstart_u4a`
+- active TTS baseline row: `task=tts_only`, `model=tts_speecht5_warmstart_a1`
 - preserved evidence rows:
   - `task=tts_only`, `model=tts_speecht5_repair_u2`
   - `task=tts_only`, `model=tts_speecht5_faithful_u3`
@@ -51,13 +51,13 @@ See also:
   - external control succeeds on the eval stack
   - U2 still fails free-running intelligibility through severe over-generation
   - U3 is a scratch no-go, not the current mainline
-  - U4a is the validated active TTS baseline
+  - A1-TTS is the validated active TTS baseline
   - TTS eval acceleration stage 1 is ready for staged checkpoint monitoring
 
 ### Phase A1: Unified Resume On A Pretrained-Compatible Chassis
 
 - Unified baseline row: legacy `unified_shared_trunk`
-- Goal: reconfirm ASR-only if needed, then resume unified only after the U4a-style TTS baseline is stable enough to support a fair sharing-boundary study
+- Goal: reconfirm ASR-only if needed, then resume unified only after the A1-TTS baseline is stable enough to support a fair sharing-boundary study
 - Runtime: GPUs `2,3`
 - Logging: W&B by default
 
@@ -105,7 +105,7 @@ See also:
 - active pretrained-compatible ASR prep `asr_speecht5_warmstart_a1`
 - `tts_only` anchor `tts_mel`
 - eval-only external SpeechT5 control
-- active warm-start U4a `tts_only`
+- active warm-start A1-TTS `tts_only`
 - preserved evidence rows U2 and U3
 - legacy `unified_shared_trunk` retained as a frozen U0 engineering reference, not the current launch target
 
@@ -117,7 +117,7 @@ See also:
 - `unified_factorized_content_only` is the current canonical hypothesis row
 - legacy small unified rows remain for compatibility, reproducibility, and exploratory reference
 - the main mechanism table for the current research question is the canonical family, not the old toy-scale family
-- but that table remains blocked until the U4a-style pretrained-compatible TTS baseline is ready to be reused on the unified side
+- but that table remains blocked until the A1-TTS pretrained-compatible TTS baseline is ready to be reused on the unified side
 
 ## Deferred Until After The Canonical Three-Row Comparison
 

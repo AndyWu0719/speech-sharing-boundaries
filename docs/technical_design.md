@@ -29,7 +29,7 @@ Hydra groups remain:
 - `asr_ctc` remains the small/fast ASR regression guard
 - `asr_speecht5_warmstart_a1` is the pretrained-compatible ASR anchor-prep row for the next unified phase
 - external SpeechT5 control is the current TTS comparison anchor for validating the eval stack
-- the active TTS engineering baseline is the warm-start row `tts_speecht5_warmstart_u4a`
+- the active TTS engineering baseline is the warm-start row `tts_speecht5_warmstart_a1`
 - U2 and U3 remain in the repository as evidence-bearing TTS repair rows, not the active mainline
 - legacy `unified_shared_trunk` is retained as the U0 resume target, but it is not the current launch priority
 - the mainline sharing claim is not evaluated until the pretrained-compatible TTS baseline is usable enough to resume unified work
@@ -42,7 +42,7 @@ Hydra groups remain:
   - `task=asr_only`, `model=asr_speecht5_warmstart_a1` as pretrained-compatible anchor prep
   - `task=tts_only`, `model=tts_mel`
   - `task=tts_only`, `model=tts_speecht5_external_control` for eval-only control
-  - `task=tts_only`, `model=tts_speecht5_warmstart_u4a` for active warm-start training and staged eval
+  - `task=tts_only`, `model=tts_speecht5_warmstart_a1` for active warm-start training and staged eval
   - preserved TTS evidence rows:
     - `task=tts_only`, `model=tts_speecht5_repair_u2`
     - `task=tts_only`, `model=tts_speecht5_faithful_u3`
@@ -108,7 +108,7 @@ Hydra groups remain:
 - the first promotion gate is a usable unified checkpoint family, not probe separation
 - the legacy/default TTS eval surface still supports Griffin-Lim waveform artifacts for diagnostics
 - the repaired TTS eval surface adds an explicit frozen-vocoder path and still does not replace human listening tests
-- TTS eval stage 1 acceleration is now part of the active U4a surface: `tts_eval_profile=fast` for staged checkpoint monitoring and `tts_eval_profile=full` for canonical full reporting
+- TTS eval stage 1 acceleration is now part of the active A1-TTS surface: `tts_eval_profile=fast` for staged checkpoint monitoring and `tts_eval_profile=full` for canonical full reporting
 
 ## Archive Boundary
 
@@ -121,7 +121,7 @@ The current blocker is not ASR. The current blocker is TTS free-running intellig
 - do not make sharing-boundary claims from the present Phase A/U0 TTS results
 - do not promote to canonical Phase B comparison yet
 - do not resume unified launch as the main engineering priority yet
-- treat the pretrained-compatible U4a row as the active gating milestone
+- treat the pretrained-compatible A1-TTS row as the active gating milestone
 - preserve U2 and U3 as failure-mode evidence, but do not continue the scratch-style U3 recipe as the mainline answer
 - if needed, reconfirm ASR-only before resuming unified experiments on the pretrained-compatible chassis
 
@@ -175,7 +175,7 @@ Highest-value gaps identified against the official public SpeechT5 TTS stack:
   - no official guided-attention stabilization
   - different spectrogram/vocoder contract from public SpeechT5
 
-## External SpeechT5 Control, Historical U2/U3 Evidence, And U4 Mainline
+## External SpeechT5 Control, Historical U2/U3 Evidence, And A1-TTS Mainline
 
 - add a frozen external control row:
   - `task=tts_only`
@@ -209,29 +209,26 @@ Current interpretation:
 
 - external control has already shown non-floor free-running intelligibility on this eval stack
 - U2 still fails free-running intelligibility and shows severe over-generation
-- U3 preserves useful evidence about the failure mode, but the next implementation direction is the pretrained-compatible U4 warm-start rather than another scratch continuation
+- U3 preserves useful evidence about the failure mode, but the next implementation direction is the pretrained-compatible A1-TTS warm-start rather than another scratch continuation
 
-## U4 Warm-Start Direction
+## A1-TTS Warm-Start Direction
 
-U4 splits into two scopes:
-
-- U4a: warm-start SpeechT5 baseline
+- canonical single-task warm-start SpeechT5 baseline:
   - initialize from `microsoft/speecht5_tts`
   - use official `SpeechT5Processor` text semantics
   - keep the current LibriTTS Phase A holdout/eval stack
   - keep the current Hydra / `TTSTask` / `src.evaluate` surfaces
   - use freeze-first fine-tuning with explicit `freeze_backbone`, `trainable_modules`, and later `future_unfreeze_modules`
-- U4b: later conditioned efficient variant
-  - only after U4a is healthy
-  - add same-speaker conditioning through a small compatible adapter/projection path
-  - do not redesign the backbone
+- deprecated historical alias:
+  - `tts_speecht5_warmstart_u4a` remains supported only for backward-compatible checkpoint and report interpretation
+- future conditioned single-task variants should remain in the `A*` family rather than extending the old `U4*` label
 
-Current U4 status:
+Current A1-TTS status:
 
-- U4a is now the active TTS baseline and the current mainline for downstream unified reuse
-- the next research phase should build on the U4a chassis rather than the scratch U3 path
+- A1-TTS is now the active TTS baseline and the current mainline for downstream unified reuse
+- the next research phase should build on the A1-TTS chassis rather than the scratch U3 path
 
-Acceleration should be planned from day one for U4:
+Acceleration should be planned from day one for A1-TTS:
 
 - dataset reuse across epochs
 - DataLoader tuning

@@ -5,7 +5,10 @@ from pathlib import Path
 
 from hydra import compose, initialize_config_dir
 import torch
+from torch import nn
 
+from src.data.batch_types import ASRBatch
+from src.data.collators import ASRBatchMetadata, ASRCollatorOutput
 from src.tasks.unified_task import UnifiedTask, run_unified_evaluation
 
 
@@ -251,3 +254,67 @@ def test_unified_eval_can_skip_tts_artifact_writes(monkeypatch, tmp_path: Path) 
 
     assert summary["tts_artifact_count"] == 0.0
     assert not artifact_root.exists()
+
+
+def test_unified_eval_uses_native_seq2seq_asr_route_when_model_exposes_generate_asr(monkeypatch, tmp_path: Path) -> None:
+    checkpoint_path = tmp_path / "u1_eval.pt"
+    cfg = compose_config(
+        "task=unified_speecht5_u1_factorized",
+        "data=unified_phasea_clean100_holdout_a1_aligned",
+        "model=unified_speecht5_u1_factorized",
+        "experiment=phasea_unified_speecht5_u1_factorized_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.asr.batch_size=1",
+        "data.asr.num_workers=0",
+        "data.tts.batch_size=1",
+        "data.tts.num_workers=0",
+        "experiment.eval_modalities=asr",
+        f"experiment.checkpoint_path={checkpoint_path}",
+    )
+
+    class FakeUnifiedSeq2SeqModel(nn.Module):
+        uses_generate_asr = True
+
+        def forward_asr(self, batch: ASRBatch) -> dict[str, torch.Tensor]:
+            assert batch.texts == ["shared content"]
+            return {"loss": torch.tensor(0.25)}
+
+        def generate_asr(self, batch: ASRBatch, *, num_beams: int, max_length: int | None = None):
+            del batch, max_length
+            hypothesis = "shared content" if num_beams == 1 else "shared beam content"
+            return {"hypotheses": [hypothesis]}
+
+    task = UnifiedTask(cfg)
+
+    def _fake_asr_eval_loader():
+        batch = ASRBatch(
+            audio=torch.zeros(1, 32),
+            audio_lens=torch.tensor([32], dtype=torch.long),
+            text_tokens=torch.tensor([[1, 2, 3]], dtype=torch.long),
+            text_lens=torch.tensor([3], dtype=torch.long),
+            texts=["shared content"],
+        )
+        metadata = ASRBatchMetadata(
+            speaker_id=torch.tensor([0], dtype=torch.long),
+            utterance_id=["utt_0"],
+        )
+        return [ASRCollatorOutput(batch=batch, metadata=metadata)]
+
+    task.build_asr_eval_dataloader = _fake_asr_eval_loader  # type: ignore[method-assign]
+    fake_model = FakeUnifiedSeq2SeqModel()
+
+    monkeypatch.setattr(
+        "src.tasks.unified_task.load_unified_checkpoint",
+        lambda cfg, device=None: (task, fake_model.to(device or torch.device("cpu")), {"completed_steps": 2}),
+    )
+    monkeypatch.setattr("src.tasks.unified_task.save_decode_samples", lambda **kwargs: 1)
+
+    summary = run_unified_evaluation(cfg)
+
+    assert summary["checkpoint_path"] == str(checkpoint_path)
+    assert summary["checkpoint_step"] == 2.0
+    assert summary["asr_backend"] == "speecht5_seq2seq"
+    assert summary["asr_seq2seq_loss"] == 0.25
+    assert summary["asr_decode_sample_count"] == 1.0
+    assert summary["asr_wer"] == 0.0

@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import random
@@ -53,6 +54,7 @@ from src.models.unified.canonical_shared_trunk import CanonicalSharedTrunkModel
 from src.models.unified.factorized_share import FactorizedShareModel
 from src.models.unified.full_share import FullShareModel
 from src.models.unified.shared_trunk import SharedTrunkModel
+from src.models.unified.speecht5_u1_factorized import UnifiedSpeechT5U1FactorizedModel
 from src.probes.features import speaker_leakage_gap, summarize_latent_statistics
 from src.probes.train_probe import evaluate_nearest_centroid_probe, fit_nearest_centroid_probe
 from src.utils.train_progress import TrainProgressReporter
@@ -108,6 +110,13 @@ def _resolve_unified_eval_modalities(cfg: DictConfig) -> set[str]:
     if modalities in {"asr", "tts"}:
         return {modalities}
     raise ValueError(f"Unsupported experiment.eval_modalities value: {modalities}")
+
+
+def _resolve_unified_training_modalities(cfg: DictConfig) -> str:
+    modalities = str(cfg.experiment.get("training_modalities", "joint"))
+    if modalities in {"joint", "asr", "tts"}:
+        return modalities
+    raise ValueError(f"Unsupported experiment.training_modalities value: {modalities}")
 
 
 def _canonical_metadata_summary(model: torch.nn.Module) -> dict[str, object]:
@@ -242,6 +251,7 @@ def _move_asr_batch(batch: ASRBatch, device: torch.device) -> ASRBatch:
         audio_lens=batch.audio_lens.to(device),
         text_tokens=batch.text_tokens.to(device),
         text_lens=batch.text_lens.to(device),
+        texts=batch.texts,
     )
 
 
@@ -283,6 +293,23 @@ class UnifiedTask:
         self.cfg = cfg
         self.tokenizer = GraphemeTokenizer()
 
+    def _resolve_unified_tts_dataset_contract(self) -> tuple[str, bool, str | None]:
+        processor_name_or_path = self.cfg.data.tts.get("speecht5_processor_name_or_path")
+        if processor_name_or_path in (None, "", "null"):
+            processor_name_or_path = self.cfg.model.get("tts_processor_name_or_path", "microsoft/speecht5_tts")
+
+        local_files_only = self.cfg.data.tts.get("speecht5_local_files_only")
+        if local_files_only in (None, "", "null"):
+            local_files_only = self.cfg.model.get("local_files_only", False)
+
+        cache_dir = self.cfg.data.tts.get("speecht5_cache_dir")
+        if cache_dir in (None, "", "null"):
+            cache_dir = self.cfg.model.get("cache_dir")
+        if cache_dir in (None, "", "null"):
+            cache_dir = None
+
+        return str(processor_name_or_path), bool(local_files_only), None if cache_dir is None else str(cache_dir)
+
     def build_asr_dataset(
         self,
         split_override: object | None = None,
@@ -305,9 +332,20 @@ class UnifiedTask:
             raise ValueError("Unified TTS path requires data.tts.dataset_root to be set")
         split = self.cfg.data.tts.get("split") if split_override is None else split_override
         holdout_manifest = self.cfg.data.tts.get("holdout_manifest")
+        data_max_mel_frames = self.cfg.data.tts.get("max_mel_frames")
+        model_max_speech_positions = self.cfg.model.get("tts_max_speech_positions", self.cfg.model.get("max_speech_positions"))
+        if data_max_mel_frames not in (None, "", "null") and model_max_speech_positions not in (None, "", "null"):
+            if int(data_max_mel_frames) > int(model_max_speech_positions):
+                raise ValueError(
+                    f"data.tts.max_mel_frames={data_max_mel_frames} exceeds "
+                    f"model.tts_max_speech_positions={model_max_speech_positions}"
+                )
         exclude_manifest = None
         if split_override is None and holdout_manifest not in (None, "", "null"):
             exclude_manifest = str(holdout_manifest)
+        speecht5_processor_name_or_path, speecht5_local_files_only, speecht5_cache_dir = (
+            self._resolve_unified_tts_dataset_contract()
+        )
         return LibriTTSDataset(
             root=Path(dataset_root),
             split=_to_plain_value(split),
@@ -316,10 +354,19 @@ class UnifiedTask:
             hop_length=int(self.cfg.data.tts.hop_length),
             win_length=int(self.cfg.data.tts.win_length),
             n_mels=int(self.cfg.data.tts.n_mels),
+            mel_backend=str(self.cfg.data.tts.get("mel_backend", DEFAULT_TTS_MEL_BACKEND)),
+            max_mel_frames=None if data_max_mel_frames in (None, "", "null") else int(data_max_mel_frames),
+            overlength_policy=str(self.cfg.data.tts.get("overlength_policy", "error")),
             reference_mode=str(self.cfg.data.tts.get("reference_mode", "none")),
             reference_splits=self.cfg.data.tts.get("reference_splits"),
             max_speakers=None if self.cfg.data.tts.get("max_speakers") is None else int(self.cfg.data.tts.max_speakers),
             exclude_manifest=exclude_manifest,
+            mel_cache_dir=self.cfg.data.tts.get("mel_cache_dir"),
+            speaker_embedding_cache_dir=self.cfg.data.tts.get("speaker_embedding_cache_dir"),
+            speaker_id_mode=str(self.cfg.data.tts.get("speaker_id_mode", "stable_corpus_id")),
+            speecht5_processor_name_or_path=speecht5_processor_name_or_path,
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
 
     def _build_sampler(self, dataset: object, shuffle: bool, context: DistributedContext | None) -> DistributedSampler | None:
@@ -467,6 +514,35 @@ class UnifiedTask:
                 "max_speech_positions": int(self.cfg.model.max_speech_positions),
             }
             return CanonicalFactorizedContentOnlyModel(**canonical_common_kwargs)
+        if model_name == "unified_speecht5_u1_factorized":
+            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
+                raise ValueError(
+                    "Unified SpeechT5 U1 factorized row requires matching ASR/TTS sample rates, received "
+                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
+                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
+                )
+            cache_dir = self.cfg.model.get("cache_dir")
+            return UnifiedSpeechT5U1FactorizedModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
+                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                shared_content_ffn_dim=int(self.cfg.model.shared_content_ffn_dim),
+                shared_content_dropout=float(self.cfg.model.shared_content_dropout),
+            )
         raise KeyError(f"Unsupported unified model: {model_name}")
 
     def _flatten_targets(self, text_tokens: torch.Tensor, text_lens: torch.Tensor) -> torch.Tensor:
@@ -479,6 +555,9 @@ class UnifiedTask:
         return torch.abs(prediction - target).mul(expanded_mask).sum() / expanded_mask.sum().clamp_min(1)
 
     def _schedule(self) -> list[str]:
+        training_modalities = _resolve_unified_training_modalities(self.cfg)
+        if training_modalities in {"asr", "tts"}:
+            return [training_modalities]
         policy = str(self.cfg.experiment.get("multitask_sampling", "alternating"))
         if policy == "alternating":
             return ["asr", "tts"]
@@ -509,6 +588,17 @@ class UnifiedTask:
         za_speaker_cls_loss_weight: float,
     ) -> UnifiedStepOutput:
         output = model.forward_asr(batch)
+        if getattr(model, "uses_native_asr_loss", False):
+            total_loss = output["loss"]
+            sequence_frames = float(output["logits"].shape[1]) if "logits" in output else float(batch.audio_lens.max().item())
+            return UnifiedStepOutput(
+                losses={
+                    "native_model_loss": float(total_loss.item()),
+                    "total": float(total_loss.item()),
+                },
+                metrics={"sequence_frames": sequence_frames},
+                artifacts={"total_loss": total_loss},
+            )
         log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
         targets = self._flatten_targets(batch.text_tokens, batch.text_lens)
         losses = {
@@ -541,6 +631,16 @@ class UnifiedTask:
 
     def _run_tts_step(self, model: torch.nn.Module, batch: TTSBatch) -> UnifiedStepOutput:
         output = model.forward_tts(batch)
+        if getattr(model, "uses_native_tts_loss", False):
+            total_loss = output["loss"]
+            return UnifiedStepOutput(
+                losses={
+                    "native_model_loss": float(total_loss.item()),
+                    "total": float(total_loss.item()),
+                },
+                metrics={"mel_frames": float(batch.mel_lens.max().item())},
+                artifacts={"total_loss": total_loss},
+            )
         mel_loss = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
         length_loss = torch.zeros((), device=batch.mel.device)
         if "predicted_mel_lens_float" in output:
@@ -573,6 +673,36 @@ class UnifiedTask:
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
         }
+
+    def _resolve_readout_steps(self) -> tuple[int, ...]:
+        configured = self.cfg.experiment.get("readout_steps", [])
+        if configured in (None, "", "null"):
+            return ()
+        return tuple(sorted({int(step) for step in configured if int(step) > 0}))
+
+    def _readout_checkpoint_path(self, checkpoint_path: Path, completed_steps: int) -> Path:
+        return checkpoint_path.with_name(f"{checkpoint_path.stem}_step{completed_steps}{checkpoint_path.suffix}")
+
+    def _maybe_save_readout_checkpoint(
+        self,
+        context: DistributedContext,
+        model: torch.nn.Module,
+        optimizer: AdamW,
+        completed_steps: int,
+        last_loss: float,
+    ) -> Path | None:
+        checkpoint_path = resolve_unified_checkpoint_path(self.cfg)
+        if checkpoint_path is None:
+            return None
+        if completed_steps not in self._resolve_readout_steps():
+            return None
+        readout_path = self._readout_checkpoint_path(checkpoint_path, completed_steps)
+        if context.is_primary:
+            readout_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(self._checkpoint_payload(model, optimizer, completed_steps, last_loss), readout_path)
+        if context.is_distributed and dist.is_initialized():
+            dist.barrier()
+        return readout_path
 
     def _maybe_load_checkpoint(self, model: torch.nn.Module, optimizer: AdamW, device: torch.device) -> int:
         checkpoint_path = resolve_unified_checkpoint_path(self.cfg)
@@ -628,15 +758,22 @@ class UnifiedTask:
             )
             reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
             ctc_loss = torch.nn.CTCLoss(blank=self.tokenizer.token_to_id["<pad>"], zero_infinity=True)
-            asr_loader, asr_sampler = self.build_asr_dataloader(shuffle=True, context=context)
-            tts_loader, tts_sampler = self.build_tts_dataloader(shuffle=True, context=context)
-            asr_iter = self._iter_batches(asr_loader, asr_sampler)
-            tts_iter = self._iter_batches(tts_loader, tts_sampler)
             last_loss = 0.0
             asr_steps = 0
             tts_steps = 0
+            readout_paths: list[Path] = []
 
             schedule = self._schedule()
+            training_modalities = _resolve_unified_training_modalities(self.cfg)
+            schedule_set = set(schedule)
+            asr_iter = None
+            tts_iter = None
+            if "asr" in schedule_set:
+                asr_loader, asr_sampler = self.build_asr_dataloader(shuffle=True, context=context)
+                asr_iter = self._iter_batches(asr_loader, asr_sampler)
+            if "tts" in schedule_set:
+                tts_loader, tts_sampler = self.build_tts_dataloader(shuffle=True, context=context)
+                tts_iter = self._iter_batches(tts_loader, tts_sampler)
             for step_index in range(max_steps):
                 completed_steps = resumed_steps + step_index + 1
                 step_name = schedule[step_index % len(schedule)]
@@ -647,6 +784,8 @@ class UnifiedTask:
                 )
                 optimizer.zero_grad(set_to_none=True)
                 if step_name == "asr":
+                    if asr_iter is None:
+                        raise RuntimeError("Unified training schedule requested an ASR step without building the ASR dataloader")
                     collated = next(asr_iter)
                     batch = _move_asr_batch(collated.batch, context.device)
                     metadata = _move_asr_metadata(collated.metadata, context.device)
@@ -660,6 +799,8 @@ class UnifiedTask:
                     )
                     asr_steps += 1
                 else:
+                    if tts_iter is None:
+                        raise RuntimeError("Unified training schedule requested a TTS step without building the TTS dataloader")
                     batch = _move_tts_batch(next(tts_iter), context.device)
                     step_output = self._run_tts_step(model, batch)
                     tts_steps += 1
@@ -669,6 +810,15 @@ class UnifiedTask:
                 apply_shared_grad_scale(model, shared_grad_scale=resolve_shared_grad_scale(self.cfg))
                 optimizer.step()
                 last_loss = float(total_loss.item())
+                readout_path = self._maybe_save_readout_checkpoint(
+                    context=context,
+                    model=model,
+                    optimizer=optimizer,
+                    completed_steps=completed_steps,
+                    last_loss=last_loss,
+                )
+                if readout_path is not None:
+                    readout_paths.append(readout_path)
                 reporter.log_step(
                     completed_steps,
                     {
@@ -695,8 +845,11 @@ class UnifiedTask:
                 "last_loss": last_loss,
                 "asr_steps": float(asr_steps),
                 "tts_steps": float(tts_steps),
+                "training_modalities": training_modalities,
                 "checkpoint_saved": float(checkpoint_path is not None),
                 "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+                "readout_checkpoint_count": float(len(readout_paths)),
+                "readout_checkpoint_paths": json.dumps([str(path) for path in readout_paths]),
             }
             summary.update(canonical_metadata)
             return summary
@@ -741,6 +894,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     tts_save_artifacts = bool(cfg.experiment.get("tts_save_artifacts", True))
     tts_mel_backend_name = str(cfg.data.tts.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
     tts_waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
+    use_native_asr_route_eval = evaluate_asr and getattr(model, "uses_generate_asr", False)
     ctc_loss = torch.nn.CTCLoss(blank=task.tokenizer.token_to_id["<pad>"], zero_infinity=True)
     asr_loader = task.build_asr_eval_dataloader() if evaluate_asr else None
     tts_loader = task.build_tts_eval_dataloader() if evaluate_tts else None
@@ -767,32 +921,53 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     beam_size = int(cfg.experiment.get("asr_beam_size", 4))
     decode_limit = int(cfg.experiment.get("asr_decode_examples", 8))
     blank_id = task.tokenizer.token_to_id["<pad>"]
+    resolved_artifact_root = (
+        Path(str(artifact_root))
+        if artifact_root not in (None, "", "null")
+        else checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
+    )
 
     with torch.no_grad():
         if evaluate_asr and asr_loader is not None:
-            for collated in _limit_batches(asr_loader, max_eval_batches):
-                batch = _move_asr_batch(collated.batch, device)
-                output = model.forward_asr(batch)
-                probabilities = F.softmax(output["logits"], dim=-1)
-                argmax_tokens = output["logits"].argmax(dim=-1)
-                for row_probabilities, row_argmax, row_length in zip(
-                    probabilities, argmax_tokens, output["logit_lens"], strict=True
-                ):
-                    length = int(row_length.item())
-                    blank_argmax_total += float((row_argmax[:length] == blank_id).float().sum().item())
-                    blank_mass_total += float(row_probabilities[:length, blank_id].sum().item())
-                    total_frames += length
-                log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
-                targets = task._flatten_targets(batch.text_tokens, batch.text_lens)
-                asr_loss_total += float(ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens).item())
-                asr_utterance_ids.extend(collated.metadata.utterance_id)
-                references.extend(decode_references(task.tokenizer, batch.text_tokens, batch.text_lens))
-                greedy_hypotheses.extend(ctc_greedy_decode(task.tokenizer, output["logits"], output["logit_lens"]))
-                if compute_asr_beam_metrics:
-                    beam_hypotheses.extend(
-                        ctc_beam_decode(task.tokenizer, output["logits"], output["logit_lens"], beam_size=beam_size)
-                    )
-                asr_batches += 1
+            if use_native_asr_route_eval:
+                for collated in _limit_batches(asr_loader, max_eval_batches):
+                    batch = _move_asr_batch(collated.batch, device)
+                    output = model.forward_asr(batch)
+                    greedy_output = model.generate_asr(batch, num_beams=1)
+                    beam_output = model.generate_asr(batch, num_beams=beam_size) if compute_asr_beam_metrics else None
+                    if batch.texts is None:
+                        raise ValueError("Unified SpeechT5 U1 ASR evaluation requires raw texts from ASRCollator")
+                    asr_utterance_ids.extend(collated.metadata.utterance_id)
+                    references.extend(batch.texts)
+                    greedy_hypotheses.extend([str(item).strip() for item in greedy_output["hypotheses"]])
+                    if beam_output is not None:
+                        beam_hypotheses.extend([str(item).strip() for item in beam_output["hypotheses"]])
+                    asr_loss_total += float(output["loss"].item())
+                    asr_batches += 1
+            else:
+                for collated in _limit_batches(asr_loader, max_eval_batches):
+                    batch = _move_asr_batch(collated.batch, device)
+                    output = model.forward_asr(batch)
+                    probabilities = F.softmax(output["logits"], dim=-1)
+                    argmax_tokens = output["logits"].argmax(dim=-1)
+                    for row_probabilities, row_argmax, row_length in zip(
+                        probabilities, argmax_tokens, output["logit_lens"], strict=True
+                    ):
+                        length = int(row_length.item())
+                        blank_argmax_total += float((row_argmax[:length] == blank_id).float().sum().item())
+                        blank_mass_total += float(row_probabilities[:length, blank_id].sum().item())
+                        total_frames += length
+                    log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
+                    targets = task._flatten_targets(batch.text_tokens, batch.text_lens)
+                    asr_loss_total += float(ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens).item())
+                    asr_utterance_ids.extend(collated.metadata.utterance_id)
+                    references.extend(decode_references(task.tokenizer, batch.text_tokens, batch.text_lens))
+                    greedy_hypotheses.extend(ctc_greedy_decode(task.tokenizer, output["logits"], output["logit_lens"]))
+                    if compute_asr_beam_metrics:
+                        beam_hypotheses.extend(
+                            ctc_beam_decode(task.tokenizer, output["logits"], output["logit_lens"], beam_size=beam_size)
+                        )
+                    asr_batches += 1
 
         if evaluate_tts and tts_loader is not None:
             for collated in _limit_batches(tts_loader, max_eval_batches):
@@ -816,12 +991,6 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                 tts_reference_lens.append(moved_batch.mel_lens.detach().cpu())
                 tts_batches += 1
 
-    resolved_artifact_root = (
-        Path(str(artifact_root))
-        if artifact_root not in (None, "", "null")
-        else checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
-    )
-
     summary: dict[str, object] = {
         "status": "completed",
         "checkpoint_path": str(checkpoint_path),
@@ -832,40 +1001,77 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         greedy_non_empty_rate = 0.0 if not greedy_hypotheses else sum(1 for text in greedy_hypotheses if text != "") / len(greedy_hypotheses)
         greedy_wer = compute_wer(references, greedy_hypotheses)
         greedy_cer = compute_cer(references, greedy_hypotheses)
-        summary.update(
-            {
-                "asr_eval_batches": float(asr_batches),
-                "asr_ctc_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
-                "asr_blank_argmax_rate": 0.0 if total_frames == 0 else blank_argmax_total / total_frames,
-                "asr_blank_probability_mass": 0.0 if total_frames == 0 else blank_mass_total / total_frames,
-                "asr_greedy_non_empty_rate": greedy_non_empty_rate,
-                "asr_wer": greedy_wer,
-                "asr_cer": greedy_cer,
-                "asr_greedy_wer": greedy_wer,
-                "asr_greedy_cer": greedy_cer,
-            }
-        )
-        if compute_asr_beam_metrics:
-            beam_non_empty_rate = 0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
-            beam_wer = compute_wer(references, beam_hypotheses)
-            beam_cer = compute_cer(references, beam_hypotheses)
+        if use_native_asr_route_eval:
+            beam_non_empty_rate = (
+                0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
+            )
+            beam_wer = compute_wer(references, beam_hypotheses) if compute_asr_beam_metrics else greedy_wer
+            beam_cer = compute_cer(references, beam_hypotheses) if compute_asr_beam_metrics else greedy_cer
             decode_sample_count = save_decode_samples(
                 artifact_root=resolved_artifact_root,
                 utterance_ids=asr_utterance_ids,
                 references=references,
                 greedy_hypotheses=greedy_hypotheses,
-                beam_hypotheses=beam_hypotheses,
+                beam_hypotheses=beam_hypotheses if compute_asr_beam_metrics else greedy_hypotheses,
                 limit=decode_limit,
             )
             summary.update(
                 {
-                    "asr_beam_non_empty_rate": beam_non_empty_rate,
-                    "asr_beam_wer": beam_wer,
-                    "asr_beam_cer": beam_cer,
+                    "asr_backend": "speecht5_seq2seq",
+                    "asr_eval_batches": float(asr_batches),
+                    "asr_seq2seq_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
+                    "asr_greedy_non_empty_rate": greedy_non_empty_rate,
+                    "asr_wer": greedy_wer,
+                    "asr_cer": greedy_cer,
+                    "asr_greedy_wer": greedy_wer,
+                    "asr_greedy_cer": greedy_cer,
                     "asr_decode_sample_count": float(decode_sample_count),
                     "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
                 }
             )
+            if compute_asr_beam_metrics:
+                summary.update(
+                    {
+                        "asr_beam_non_empty_rate": beam_non_empty_rate,
+                        "asr_beam_wer": beam_wer,
+                        "asr_beam_cer": beam_cer,
+                    }
+                )
+        else:
+            summary.update(
+                {
+                    "asr_eval_batches": float(asr_batches),
+                    "asr_ctc_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
+                    "asr_blank_argmax_rate": 0.0 if total_frames == 0 else blank_argmax_total / total_frames,
+                    "asr_blank_probability_mass": 0.0 if total_frames == 0 else blank_mass_total / total_frames,
+                    "asr_greedy_non_empty_rate": greedy_non_empty_rate,
+                    "asr_wer": greedy_wer,
+                    "asr_cer": greedy_cer,
+                    "asr_greedy_wer": greedy_wer,
+                    "asr_greedy_cer": greedy_cer,
+                }
+            )
+            if compute_asr_beam_metrics:
+                beam_non_empty_rate = 0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
+                beam_wer = compute_wer(references, beam_hypotheses)
+                beam_cer = compute_cer(references, beam_hypotheses)
+                decode_sample_count = save_decode_samples(
+                    artifact_root=resolved_artifact_root,
+                    utterance_ids=asr_utterance_ids,
+                    references=references,
+                    greedy_hypotheses=greedy_hypotheses,
+                    beam_hypotheses=beam_hypotheses,
+                    limit=decode_limit,
+                )
+                summary.update(
+                    {
+                        "asr_beam_non_empty_rate": beam_non_empty_rate,
+                        "asr_beam_wer": beam_wer,
+                        "asr_beam_cer": beam_cer,
+                        "asr_decode_sample_count": float(decode_sample_count),
+                        "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
+                    }
+                )
 
     if evaluate_tts:
         predicted_stack = torch.cat(tts_predicted_lens, dim=0) if tts_predicted_lens else torch.zeros(0, dtype=torch.long)

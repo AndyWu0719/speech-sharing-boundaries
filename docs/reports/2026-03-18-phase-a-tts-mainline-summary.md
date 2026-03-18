@@ -2,7 +2,7 @@
 
 ## Summary
 
-Phase A is no longer gated on the scratch-style U3 line. The active TTS baseline is now the warm-start U4a row `tts_speecht5_warmstart_u4a`, and the next research phase should build on that pretrained-compatible chassis rather than continue scratch TTS repair.
+Phase A is no longer gated on the scratch-style U3 line. The active TTS baseline is now canonically the warm-start A1-TTS row `tts_speecht5_warmstart_a1`. Historical evidence still uses the deprecated U4a label `tts_speecht5_warmstart_u4a`, but future work should build on the A1-TTS pretrained-compatible chassis rather than continue scratch TTS repair.
 
 ## Key Results
 
@@ -28,12 +28,12 @@ Phase A is no longer gated on the scratch-style U3 line. The active TTS baseline
 - Even after those fixes, the scratch recipe remained a no-go.
 - Conclusion: preserve U3 as failure-mode evidence, but do not continue scratch TTS repair as the mainline.
 
-### U4a
+### A1-TTS (Legacy U4a Label)
 
-- U4a warm-starts from `microsoft/speecht5_tts`.
+- A1-TTS warm-starts from `microsoft/speecht5_tts`.
 - It uses official `SpeechT5Processor` text semantics and a freeze-first fine-tune schedule.
-- The U4a TTS-only pilot is now validated and strong enough to serve as the active baseline.
-- The active next step is not another scratch TTS row; it is reuse of the U4a chassis for later unified work.
+- The A1-TTS TTS-only pilot is now validated and strong enough to serve as the active baseline.
+- The active next step is not another scratch TTS row; it is reuse of the A1-TTS chassis for later unified work.
 
 ### Eval Acceleration Stage 1
 
@@ -47,7 +47,7 @@ Phase A is no longer gated on the scratch-style U3 line. The active TTS baseline
 ### Kept
 
 - all milestone worktrees under `.worktrees/` that correspond to frozen evidence or validated launch surfaces
-- external-control, U2, U3, and U4a evidence directories in their original worktrees
+- external-control, U2, U3, and A1-TTS/U4a evidence directories in their original worktrees
 - legacy U0 summaries under `docs/legacy/`
 - U2 and U3 configs/code/docs as historical evidence, not active launch targets
 
@@ -58,17 +58,17 @@ Phase A is no longer gated on the scratch-style U3 line. The active TTS baseline
 
 ### Deleted
 
-- only local scratch artifact output created inside the implementation worktree during checkpointless U4a eval smoke validation, because the real U4a evidence chain lives in the dedicated U4a pilot and staged-eval worktrees
+- only local scratch artifact output created inside the implementation worktree during checkpointless A1-TTS eval smoke validation, because the real evidence chain lives in the dedicated pilot and staged-eval worktrees
 
 ## Active Surface After Cleanup
 
 - active TTS baseline:
   - `task=tts_only`
-  - `model=tts_speecht5_warmstart_u4a`
+  - `model=tts_speecht5_warmstart_a1`
   - `trainer=phasea_tts_warmstart`
-  - `experiment=phasea_tts_warmstart_u4a`
+  - `experiment=phasea_tts_warmstart_a1`
 - active TTS staged eval:
-  - `experiment=phasea_tts_warmstart_u4a_eval`
+  - `experiment=phasea_tts_warmstart_a1_eval`
   - `experiment.tts_eval_profile=fast` for staged reads
   - `experiment.tts_eval_profile=full` for canonical final reporting
 - active TTS eval-stack comparison anchor:
@@ -76,6 +76,6 @@ Phase A is no longer gated on the scratch-style U3 line. The active TTS baseline
 
 ## Next Phase
 
-- keep U4a as the active TTS anchor
+- keep A1-TTS as the active TTS anchor
 - reconfirm ASR-only if needed
-- resume unified sharing-boundary experiments on a pretrained-compatible chassis derived from U4a, not from U3
+- resume unified sharing-boundary experiments on a pretrained-compatible chassis derived from A1-TTS, not from U3

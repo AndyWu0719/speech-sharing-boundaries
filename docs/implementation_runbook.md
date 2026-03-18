@@ -29,7 +29,7 @@ Required TTS evaluation dependencies in that env:
 
 The first repaired-TTS eval that uses `tts_waveform_backend=hifigan_v3_ljspeech` will populate the torchaudio checkpoint cache if that vocoder bundle is not already present.
 
-The first external SpeechT5 control eval, U3 run, or U4a run will populate the Hugging Face cache for:
+The first external SpeechT5 control eval, U3 run, or A1-TTS run will populate the Hugging Face cache for:
 
 - `microsoft/speecht5_tts`
 - `microsoft/speecht5_hifigan`
@@ -45,6 +45,7 @@ The A1 ASR warm-start row uses the official SpeechT5 ASR asset:
 - [docs/research_plan.md](research_plan.md)
 - [docs/technical_design.md](technical_design.md)
 - [docs/ablation_matrix.md](ablation_matrix.md)
+- [docs/project_naming.md](project_naming.md)
 
 Historical stage summaries retained as evidence:
 
@@ -74,16 +75,16 @@ Historical stage summaries retained as evidence:
   - `experiment=phasea_tts_speecht5_control_eval`
 - TTS active baseline:
   - `data=libritts_phasea_clean100_holdout_repair_u4a`
-  - `model=tts_speecht5_warmstart_u4a`
+  - `model=tts_speecht5_warmstart_a1`
   - `trainer=phasea_tts_warmstart`
-  - `experiment=phasea_tts_warmstart_u4a`
+  - `experiment=phasea_tts_warmstart_a1`
 - Unified U0:
   - `data=unified_phasea_clean100_holdout`
   - `model=unified_shared_trunk`
   - `trainer=phasea_unified`
   - `experiment=phasea_unified_shared_trunk`
 
-ASR-only and TTS-only remain required anchor baselines. `asr_ctc` remains the small/fast ASR regression guard. `asr_speecht5_warmstart_a1` is the new pretrained-compatible ASR anchor-prep row. Unified U0 is now a deferred resume target rather than the current launch priority. U2 and U3 remain available as historical TTS repair evidence, but U4a is now the active TTS mainline.
+ASR-only and TTS-only remain required anchor baselines. `asr_ctc` remains the small/fast ASR regression guard. `asr_speecht5_warmstart_a1` is the new pretrained-compatible ASR anchor-prep row. Unified U0 is now a deferred resume target rather than the current launch priority. U2 and U3 remain available as historical TTS repair evidence, but A1-TTS is now the active TTS mainline. The old U4a names remain supported only as deprecated compatibility aliases for historical evidence.
 
 ## ASR Warm-Start A1
 
@@ -182,28 +183,34 @@ Interpretation rule preserved from this milestone:
 - if the frozen external SpeechT5 control is intelligible on this eval stack while our row still fails free-running intelligibility, reduce architectural drift before inventing more custom TTS variants
 - the external SpeechT5 control remains eval-only and does not participate in training
 
-## U4 Warm-Start Mainline
+## A1-TTS Warm-Start Mainline
 
 The active version after the scratch-style U3 recipe is a pretrained-compatible warm-start row rather than another from-scratch variant:
 
-- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `trainer=phasea_tts_warmstart`, `experiment=phasea_tts_warmstart_u4a`
-- eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `experiment=phasea_tts_warmstart_u4a_eval`
+- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_a1`, `trainer=phasea_tts_warmstart`, `experiment=phasea_tts_warmstart_a1`
+- eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_a1`, `experiment=phasea_tts_warmstart_a1_eval`
 
-U4a design contract:
+The current LibriTTS warm-start data leaves retain the historical `_u4a` suffix for evidence continuity. Model and experiment names are the canonical active A1-TTS names.
+
+A1-TTS design contract:
 
 - initialize from `microsoft/speecht5_tts`
 - use official `SpeechT5Processor` tokenizer / processor semantics on raw LibriTTS text rather than the repo grapheme tokenizer as the primary model frontend
 - keep the current Phase A holdout/eval stack and the current TTS task/evaluate entrypoints
-- keep the initial speaker-conditioning path simple for U4a: trainable speaker-id embedding lookup, not same-speaker reference audio
+- keep the initial speaker-conditioning path simple for A1-TTS: trainable speaker-id embedding lookup, not same-speaker reference audio
 - `data.speaker_id_mode=stable_corpus_id` is now a real LibriTTS dataset contract for the warm-start row; it is not a placeholder knob
 - use `freeze_backbone=true` plus explicit `model.trainable_modules` for the first limited-finetune stage
 - reserve `model.future_unfreeze_modules` as the clean surface for later partial unfreeze; do not treat it as active in the first dry-run batch
 - allow checkpointless eval through the standard `python -m src.evaluate` entrypoint because the row can be instantiated directly from pretrained cache
 - TTS eval precedence is now explicit: if `experiment.checkpoint_path` is set, that checkpoint is loaded and evaluated; checkpointless eval is used only when no checkpoint path is provided
-- if `experiment.artifact_root` is omitted for checkpointless U4 eval, artifacts default to `outputs/<experiment>_<model>_artifacts`
+- if `experiment.artifact_root` is omitted for checkpointless A1-TTS eval, artifacts default to `outputs/<experiment>_<model>_artifacts`
 - the `speecht5_tts` mel backend now honors the same offline/cache contract as warm-start model loading through `data.speecht5_processor_name_or_path`, `data.speecht5_local_files_only`, and `data.speecht5_cache_dir`
+- deprecated aliases remain loadable:
+  - `tts_speecht5_warmstart_u4a`
+  - `phasea_tts_warmstart_u4a`
+  - `phasea_tts_warmstart_u4a_eval`
 
-Acceleration-prep contract for U4a:
+Acceleration-prep contract for A1-TTS:
 
 - dataset reuse across epochs: `data.reuse_dataset_instance_across_epochs`
 - DataLoader tuning: `data.pin_memory`, `data.persistent_workers`, `data.prefetch_factor`
@@ -214,7 +221,7 @@ Acceleration-prep contract for U4a:
   - `experiment.eval_progress_every_n_batches`
   - `experiment.eval_summary_path`
 
-Current low-risk runtime status for U4a:
+Current low-risk runtime status for A1-TTS:
 
 - dataset reuse across epochs is real inside a `TTSTask` instance; it reuses the scanned `LibriTTSDataset` object without changing dataset contents
 - DataLoader worker-only tuning stays semantics-preserving:
@@ -235,13 +242,13 @@ Current mainline interpretation:
 
 - external control remains the eval-stack validation anchor
 - U2 and U3 remain evidence about the failure modes of the scratch repair ladder
-- U4a is the validated active TTS baseline
-- the next phase should reuse the U4a chassis for pretrained-compatible unified experiments after ASR-only reconfirm if needed
+- A1-TTS is the validated active TTS baseline
+- the next phase should reuse the A1-TTS chassis for pretrained-compatible unified experiments after ASR-only reconfirm if needed
 
-U4b remains a later, optional conditioned variant:
+Later conditioned single-task variants remain optional:
 
 - keep the same warm-start SpeechT5 backbone
-- add same-speaker reference conditioning only through a small compatible adapter/projection path after U4a is healthy
+- add same-speaker reference conditioning only through a small compatible adapter/projection path after A1-TTS is healthy
 - do not redesign the whole backbone
 
 ## Legacy Phase A U0 Launcher Reference
@@ -344,7 +351,9 @@ For TTS train runs, `experiment.readout_steps` now means real preserved stage ch
 - final checkpoint: `/path/to/run.pt`
 - readout checkpoints: `/path/to/run_step20000.pt`, `/path/to/run_step40000.pt`
 
-This is the intended surface for early U2 diagnosis on future reruns; it does not require waiting for the final `100k` checkpoint before evaluating trend shifts.
+The same preserved-snapshot rule now applies to ASR and unified runs as well: when `experiment.checkpoint_path` is set, configured `experiment.readout_steps` write additive `<checkpoint_stem>_step<step>.pt` checkpoints without changing the final checkpoint path.
+
+This is the intended surface for early U2 diagnosis on future reruns and for staged unified evidence collection; it does not require waiting for the final checkpoint before evaluating trend shifts.
 
 Current interpretation rule:
 

@@ -1,13 +1,14 @@
 import json
 from pathlib import Path
 
+import pytest
 import torch
 import torchaudio
 from hydra import compose, initialize_config_dir
 from torch import nn
 
 from src import evaluate
-from src.tasks.tts_task import TTSTask, run_tts_evaluation
+from src.tasks.tts_task import TTSTask, load_tts_checkpoint, run_tts_evaluation
 
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
@@ -105,17 +106,17 @@ def test_run_tts_evaluation_emits_intelligibility_and_quality_metrics(monkeypatc
     assert any(path.suffix == ".wav" for path in artifact_root.rglob("*"))
 
 
-def test_run_tts_evaluation_prioritizes_explicit_checkpoint_over_checkpointless_u4a_support(
+def test_run_tts_evaluation_prioritizes_explicit_checkpoint_over_checkpointless_a1_support(
     monkeypatch, tmp_path: Path
 ) -> None:
     corpus_root = _build_tiny_libritts(tmp_path / "libritts")
-    checkpoint_path = tmp_path / "u4a_step2000.pt"
-    artifact_root = tmp_path / "u4a_artifacts"
+    checkpoint_path = tmp_path / "a1_tts_step2000.pt"
+    artifact_root = tmp_path / "a1_tts_artifacts"
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_phasea_clean100_holdout_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
-        "experiment=phasea_tts_warmstart_u4a_eval",
+        "model=tts_speecht5_warmstart_a1",
+        "experiment=phasea_tts_warmstart_a1_eval",
         "runtime=single_gpu",
         "logging.mode=disabled",
         "data.batch_size=1",
@@ -227,6 +228,57 @@ def test_run_tts_evaluation_prioritizes_explicit_checkpoint_over_checkpointless_
     assert summary["status"] == "completed"
     assert summary["checkpoint_path"] == str(checkpoint_path)
     assert summary["checkpoint_step"] == 2000.0
+
+
+@pytest.mark.parametrize(
+    ("cfg_model_name", "cfg_experiment_name", "checkpoint_model_name"),
+    [
+        ("tts_speecht5_warmstart_a1", "phasea_tts_warmstart_a1_eval", "tts_speecht5_warmstart_u4a"),
+        ("tts_speecht5_warmstart_u4a", "phasea_tts_warmstart_u4a_eval", "tts_speecht5_warmstart_a1"),
+    ],
+)
+def test_load_tts_checkpoint_accepts_canonical_and_legacy_warmstart_alias_names(
+    monkeypatch,
+    tmp_path: Path,
+    cfg_model_name: str,
+    cfg_experiment_name: str,
+    checkpoint_model_name: str,
+) -> None:
+    checkpoint_path = tmp_path / f"{cfg_model_name}_alias.pt"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        f"model={cfg_model_name}",
+        "trainer=phasea_tts_warmstart",
+        f"experiment={cfg_experiment_name}",
+        f"experiment.checkpoint_path={checkpoint_path}",
+    )
+
+    class FakeWarmstartModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.linear = nn.Linear(2, 2)
+
+    reference_model = FakeWarmstartModel()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": checkpoint_model_name,
+            "completed_steps": 2000,
+            "last_loss": 0.25,
+            "model_state_dict": reference_model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+    monkeypatch.setattr(TTSTask, "build_model", lambda self: FakeWarmstartModel())
+
+    task, model, checkpoint = load_tts_checkpoint(cfg)
+
+    assert isinstance(task, TTSTask)
+    assert isinstance(model, FakeWarmstartModel)
+    assert checkpoint["model_name"] == checkpoint_model_name
+    assert checkpoint["completed_steps"] == 2000
 
 
 def test_run_tts_repair_evaluation_uses_hifigan_waveform_backend(monkeypatch, tmp_path: Path) -> None:

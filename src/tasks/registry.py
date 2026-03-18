@@ -31,6 +31,12 @@ TASK_SPECS = {
         "Canonical unified model with structural content/acoustic factorization only.",
         "unified_factorized_content_only",
     ),
+    "unified_speecht5_u1_factorized": TaskSpec(
+        "unified_speecht5_u1_factorized",
+        "train",
+        "Pretrained-compatible unified SpeechT5 factorized row with anchor-aligned ASR and TTS routes.",
+        "unified_speecht5_u1_factorized",
+    ),
 }
 
 

@@ -2,7 +2,7 @@
 
 ## Surface Split
 
-Current status: the canonical Phase B matrix remains implemented but deferred. The active TTS mainline is the warm-start U4a baseline, while U2 and U3 are preserved as evidence rather than active launch targets.
+Current status: the canonical Phase B matrix remains implemented but deferred. The active TTS mainline is the warm-start A1-TTS baseline, while U2 and U3 are preserved as evidence rather than active launch targets.
 
 | Task Surface | Model Leaf | Status | Role |
 | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ Current status: the canonical Phase B matrix remains implemented but deferred. T
 | `tts_only` | `tts_speecht5_external_control` | active-control | eval-only SpeechT5 control that validates the TTS eval stack |
 | `tts_only` | `tts_speecht5_repair_u2` | historical-evidence | teacher-forced improvement with free-running over-generation; preserved for failure analysis |
 | `tts_only` | `tts_speecht5_faithful_u3` | historical-no-go | scratch SpeechT5-faithful row; preserved as no-go evidence, not active mainline |
-| `tts_only` | `tts_speecht5_warmstart_u4a` | active-mainline | validated warm-start TTS-only baseline and current chassis for downstream reuse |
+| `tts_only` | `tts_speecht5_warmstart_a1` | active-mainline | validated warm-start TTS-only baseline and current chassis for downstream reuse; legacy alias `tts_speecht5_warmstart_u4a` kept for historical evidence |
 | `unified_shared_trunk` | `unified_shared_trunk` | frozen-u0 | legacy U0 unified engineering baseline, currently deferred |
 | `unified_full_share` | `unified_full_share_300m` | protected | canonical Phase B comparison row |
 | `unified_shared_trunk` | `unified_shared_trunk_300m` | protected | canonical Phase B comparison row |

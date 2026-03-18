@@ -10,9 +10,9 @@ Current checkpoint:
 - external SpeechT5 control validates the current TTS eval stack and shows non-floor free-running intelligibility
 - U2 learned teacher-forced reconstruction but still failed free-running with severe over-generation
 - U3 scratch SpeechT5-faithful repair is preserved as no-go evidence, not the active mainline
-- the active TTS baseline is the warm-start `tts_only` U4a row `tts_speecht5_warmstart_u4a`
+- the active TTS baseline is the warm-start `tts_only` A1-TTS row `tts_speecht5_warmstart_a1`
 - TTS eval acceleration stage 1 is implemented for fast staged checkpoint reads while preserving canonical full eval
-- unified U0 and canonical Phase B comparison remain deferred until the pretrained-compatible U4a chassis is reused on the unified side
+- unified U0 and canonical Phase B comparison remain deferred until the pretrained-compatible A1-TTS chassis is reused on the unified side
 
 Active source-of-truth docs:
 
@@ -20,6 +20,7 @@ Active source-of-truth docs:
 - [technical_design.md](docs/technical_design.md)
 - [implementation_runbook.md](docs/implementation_runbook.md)
 - [ablation_matrix.md](docs/ablation_matrix.md)
+- [project_naming.md](docs/project_naming.md)
 - [2026-03-18 Phase Summary](docs/reports/2026-03-18-phase-a-tts-mainline-summary.md)
 
 Stage summaries retained as historical evidence, not primary source-of-truth:
@@ -34,10 +35,12 @@ Stage summaries retained as historical evidence, not primary source-of-truth:
   - `asr_only` pretrained-compatible anchor prep `asr_speecht5_warmstart_a1`
   - `tts_only` anchor `tts_mel`
   - eval-only external control `tts_speecht5_external_control`
-  - warm-start TTS baseline `tts_speecht5_warmstart_u4a`
+  - warm-start TTS baseline `tts_speecht5_warmstart_a1`
 - Preserved TTS evidence rows:
   - `tts_speecht5_repair_u2`
   - `tts_speecht5_faithful_u3`
+- Deprecated legacy alias retained for historical TTS evidence:
+  - `tts_speecht5_warmstart_u4a` -> `tts_speecht5_warmstart_a1`
 - Deferred rows:
   - legacy `unified_shared_trunk` U0 resume
   - canonical `300M` Phase B comparison family
@@ -76,7 +79,7 @@ python -m src.train runtime=single_gpu trainer.max_steps=0
 ```bash
 scripts/launch_train.sh task=asr_only
 scripts/launch_train.sh task=tts_only
-scripts/launch_eval.sh task=tts_only experiment=phasea_tts_warmstart_u4a_eval
+scripts/launch_eval.sh task=tts_only experiment=phasea_tts_warmstart_a1_eval
 ```
 
 The old `launch_phasea_u0_orchestrator.sh` and `run_phasea_u0_reset.sh` surfaces are retained as historical U0 orchestration helpers. They are no longer the active mainline while the project is gated on a pretrained-compatible TTS baseline and its follow-on unified reuse.

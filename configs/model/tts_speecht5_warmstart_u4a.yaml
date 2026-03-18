@@ -1,3 +1,4 @@
+# Deprecated compatibility alias for historical U4a checkpoints and reports.
 name: tts_speecht5_warmstart_u4a
 pretrained_model_name_or_path: microsoft/speecht5_tts
 processor_name_or_path: microsoft/speecht5_tts

@@ -26,6 +26,7 @@ TASKS = [
     "unified_full_share",
     "unified_shared_trunk",
     "unified_factorized",
+    "unified_speecht5_u1_factorized",
 ]
 CANONICAL_MODEL_LEAVES = [
     "unified_full_share_300m",
@@ -61,6 +62,13 @@ RUNTIME_CONTRACTS = [
         "unified_librispeech_libritts",
         "unified_factorized_content_only_300m",
         "unified_canonical_ablation",
+        UnifiedTask,
+    ),
+    (
+        "unified_speecht5_u1_factorized",
+        "unified_phasea_clean100_holdout_a1_aligned",
+        "unified_speecht5_u1_factorized",
+        "phasea_unified_speecht5_u1_factorized",
         UnifiedTask,
     ),
 ]
@@ -250,13 +258,13 @@ def test_tts_speecht5_faithful_u3_model_builds_with_guided_attention_and_paramet
     assert get_model_spec("tts_speecht5_faithful_u3").family == "tts_only"
 
 
-def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
+def test_tts_speecht5_warmstart_a1_leaves_compose_with_tts_task() -> None:
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
-        "model=tts_speecht5_warmstart_u4a",
+        "model=tts_speecht5_warmstart_a1",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a_eval",
+        "experiment=phasea_tts_warmstart_a1_eval",
     )
 
     assert cfg.data.dataset_name == "libritts_repair_u4a"
@@ -273,7 +281,7 @@ def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
     assert cfg.data.prefetch_factor == 4
     assert cfg.data.mel_cache_dir in (None, "null")
     assert cfg.data.speaker_embedding_cache_dir in (None, "null")
-    assert cfg.model.name == "tts_speecht5_warmstart_u4a"
+    assert cfg.model.name == "tts_speecht5_warmstart_a1"
     assert cfg.model.pretrained_model_name_or_path == "microsoft/speecht5_tts"
     assert cfg.model.processor_name_or_path == "microsoft/speecht5_tts"
     assert cfg.model.freeze_backbone is True
@@ -283,16 +291,59 @@ def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
     assert cfg.experiment.tts_eval_profile == "fast"
     assert cfg.experiment.eval_progress_every_n_batches == 25
     assert cfg.experiment.eval_summary_path in (None, "null")
-    assert get_model_spec("tts_speecht5_warmstart_u4a").supports_checkpointless_evaluate is True
+    assert get_model_spec("tts_speecht5_warmstart_a1").supports_checkpointless_evaluate is True
 
 
-def test_phasea_tts_warmstart_trainer_encodes_freeze_first_defaults_for_u4a() -> None:
+def test_tts_speecht5_warmstart_u4a_alias_leaves_still_compose() -> None:
     cfg = compose_config(
         "task=tts_only",
         "data=libritts_repair_u4a",
         "model=tts_speecht5_warmstart_u4a",
         "trainer=phasea_tts_warmstart",
-        "experiment=phasea_tts_warmstart_u4a",
+        "experiment=phasea_tts_warmstart_u4a_eval",
+    )
+
+    assert cfg.model.name == "tts_speecht5_warmstart_u4a"
+    assert cfg.experiment.name == "phasea_tts_warmstart_u4a_eval"
+    assert get_model_spec("tts_speecht5_warmstart_u4a").supports_checkpointless_evaluate is True
+
+
+def test_unified_speecht5_u1_factorized_leaves_compose_with_anchor_aligned_surfaces() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u1_factorized",
+        "data=unified_phasea_clean100_holdout_a1_aligned",
+        "model=unified_speecht5_u1_factorized",
+        "trainer=phasea_unified",
+        "experiment=phasea_unified_speecht5_u1_factorized_eval",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u1_factorized"
+    assert cfg.task.family == "unified"
+    assert cfg.data.dataset_name == "unified_phasea_clean100_holdout_a1_aligned"
+    assert cfg.data.asr.sample_rate_hz == 16000
+    assert cfg.data.tts.sample_rate_hz == 16000
+    assert cfg.data.tts.mel_backend == "speecht5_tts"
+    assert cfg.data.tts.speecht5_processor_name_or_path == "microsoft/speecht5_tts"
+    assert cfg.data.tts.speaker_id_mode == "stable_corpus_id"
+    assert cfg.model.name == "unified_speecht5_u1_factorized"
+    assert cfg.model.asr_pretrained_model_name_or_path == "microsoft/speecht5_asr"
+    assert cfg.model.tts_pretrained_model_name_or_path == "microsoft/speecht5_tts"
+    assert cfg.model.freeze_backbone is True
+    assert list(cfg.model.trainable_modules)
+    assert list(cfg.model.future_unfreeze_modules)
+    assert cfg.experiment.name == "phasea_unified_speecht5_u1_factorized_eval"
+    assert cfg.experiment.training_modalities == "joint"
+    assert cfg.experiment.eval_modalities == "all"
+    assert get_model_spec("unified_speecht5_u1_factorized").family == "unified"
+
+
+def test_phasea_tts_warmstart_trainer_encodes_freeze_first_defaults_for_a1_tts() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_a1",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_a1",
     )
 
     assert cfg.trainer.max_steps == 100000

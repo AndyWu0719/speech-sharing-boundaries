@@ -5,6 +5,7 @@ from src.models.unified.canonical_shared_trunk import CanonicalSharedTrunkModel
 from src.models.unified.factorized_share import FactorizedShareModel
 from src.models.unified.full_share import FullShareModel
 from src.models.unified.shared_trunk import SharedTrunkModel
+from src.models.unified.speecht5_u1_factorized import UnifiedSpeechT5U1FactorizedModel
 
 __all__ = [
     "FullShareModel",
@@ -13,4 +14,5 @@ __all__ = [
     "CanonicalFullShareModel",
     "CanonicalSharedTrunkModel",
     "CanonicalFactorizedContentOnlyModel",
+    "UnifiedSpeechT5U1FactorizedModel",
 ]

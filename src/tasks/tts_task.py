@@ -33,13 +33,13 @@ from src.evaluation.tts_metrics import (
     trim_reference_mels,
     trim_generated_mels,
 )
-from src.models.registry import get_model_spec
+from src.models.registry import get_model_spec, model_names_are_compatible
 from src.models.baselines.tts_mel import TTSMelModel
 from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
 from src.models.baselines.tts_speecht5_faithful_u3 import TTSSpeechT5FaithfulU3Model
 from src.models.baselines.tts_speecht5_repair_u2 import TTSSpeechT5RepairU2Model
-from src.models.baselines.tts_speecht5_warmstart_u4a import TTSSpeechT5WarmstartU4aModel
+from src.models.baselines.tts_speecht5_warmstart_a1 import TTSSpeechT5WarmstartA1Model
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -313,8 +313,8 @@ class TTSTask:
                 speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
                 sample_rate_hz=int(self.cfg.data.sample_rate_hz),
             )
-        if model_name == "tts_speecht5_warmstart_u4a":
-            return TTSSpeechT5WarmstartU4aModel(
+        if model_name in {"tts_speecht5_warmstart_a1", "tts_speecht5_warmstart_u4a"}:
+            return TTSSpeechT5WarmstartA1Model(
                 pretrained_model_name_or_path=str(self.cfg.model.pretrained_model_name_or_path),
                 processor_name_or_path=str(self.cfg.model.processor_name_or_path),
                 speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
@@ -510,7 +510,7 @@ class TTSTask:
         checkpoint = torch.load(checkpoint_path, map_location=device)
         if checkpoint.get("task_name") != str(self.cfg.task.name):
             raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {self.cfg.task.name}")
-        if checkpoint.get("model_name") != str(self.cfg.model.name):
+        if not model_names_are_compatible(str(self.cfg.model.name), str(checkpoint.get("model_name"))):
             raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {self.cfg.model.name}")
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
@@ -643,7 +643,7 @@ def load_tts_checkpoint(
     checkpoint = torch.load(checkpoint_path, map_location=map_location)
     if checkpoint.get("task_name") != str(cfg.task.name):
         raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {cfg.task.name}")
-    if checkpoint.get("model_name") != str(cfg.model.name):
+    if not model_names_are_compatible(str(cfg.model.name), str(checkpoint.get("model_name"))):
         raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {cfg.model.name}")
 
     task = TTSTask(cfg)
