@@ -125,6 +125,7 @@ The next TTS-only comparison step adds two SpeechT5-aligned surfaces without tou
   - `model=tts_speecht5_external_control`
   - `experiment=phasea_tts_speecht5_control_eval`
   - it is eval-only and runs through `python -m src.evaluate` without `experiment.checkpoint_path`
+  - if `experiment.artifact_root` is omitted for checkpointless eval, the runtime now falls back to `outputs/<experiment>_<model>_artifacts`
   - teacher-forced labels are padded to the SpeechT5 reduction-factor boundary before loss computation so odd-length eval items match the HF loss contract
 - trainable small-model U3:
   - train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `trainer=phasea_tts_repair`, `experiment=phasea_tts_repair_u3`
@@ -146,6 +147,43 @@ Interpretation rule for this milestone:
 
 - if the frozen external SpeechT5 control is intelligible on this eval stack while our row still fails free-running intelligibility, reduce architectural drift before inventing more custom TTS variants
 - the external SpeechT5 control remains eval-only and does not participate in training
+
+## U4 Warm-Start Preparation
+
+The next version after the scratch-style U3 recipe is a pretrained-compatible warm-start row rather than another from-scratch variant:
+
+- train prep: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `trainer=phasea_tts_warmstart`, `experiment=phasea_tts_warmstart_u4a`
+- eval prep: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `experiment=phasea_tts_warmstart_u4a_eval`
+
+U4a design contract:
+
+- initialize from `microsoft/speecht5_tts`
+- use official `SpeechT5Processor` tokenizer / processor semantics on raw LibriTTS text rather than the repo grapheme tokenizer as the primary model frontend
+- keep the current Phase A holdout/eval stack and the current TTS task/evaluate entrypoints
+- keep the initial speaker-conditioning path simple for U4a: trainable speaker-id embedding lookup, not same-speaker reference audio
+- `data.speaker_id_mode=stable_corpus_id` is now a real LibriTTS dataset contract for the warm-start row; it is not a placeholder knob
+- use `freeze_backbone=true` plus explicit `model.trainable_modules` for the first limited-finetune stage
+- reserve `model.future_unfreeze_modules` as the clean surface for later partial unfreeze; do not treat it as active in the first dry-run batch
+- allow checkpointless eval through the standard `python -m src.evaluate` entrypoint because the row can be instantiated directly from pretrained cache
+- if `experiment.artifact_root` is omitted for checkpointless U4 eval, artifacts default to `outputs/<experiment>_<model>_artifacts`
+- the `speecht5_tts` mel backend now honors the same offline/cache contract as warm-start model loading through `data.speecht5_processor_name_or_path`, `data.speecht5_local_files_only`, and `data.speecht5_cache_dir`
+
+Acceleration-prep contract for U4a:
+
+- dataset reuse across epochs: `data.reuse_dataset_instance_across_epochs`
+- DataLoader tuning: `data.pin_memory`, `data.persistent_workers`, `data.prefetch_factor`
+- future cache surfaces, scaffolded but not yet semantically active:
+  - `data.mel_cache_dir`
+  - `data.speaker_embedding_cache_dir`
+- eval observability hooks:
+  - `experiment.eval_progress_every_n_batches`
+  - `experiment.eval_summary_path`
+
+U4b remains a later, optional conditioned variant:
+
+- keep the same warm-start SpeechT5 backbone
+- add same-speaker reference conditioning only through a small compatible adapter/projection path after U4a is healthy
+- do not redesign the whole backbone
 
 ## Legacy Phase A U0 Launcher Reference
 

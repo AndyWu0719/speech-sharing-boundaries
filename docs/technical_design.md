@@ -104,7 +104,7 @@ The current blocker is not ASR. The current blocker is TTS free-running intellig
 - do not make sharing-boundary claims from the present Phase A/U0 TTS results
 - do not promote to canonical Phase B comparison yet
 - do not resume unified launch as the main engineering priority yet
-- treat repaired `tts_only`, currently U3, as the next gating milestone
+- treat repaired `tts_only` as the next gating milestone, but do not continue the scratch-style U3 recipe as the mainline answer
 
 ## U1 TTS Repair Baseline
 
@@ -190,4 +190,31 @@ Current interpretation:
 
 - external control has already shown non-floor free-running intelligibility on this eval stack
 - U2 still fails free-running intelligibility and shows severe over-generation
-- U3 is therefore the only active launch path that can unblock the unified study
+- U3 preserves useful evidence about the failure mode, but the next implementation direction should be pretrained-compatible U4 warm-start rather than another scratch continuation
+
+## U4 Warm-Start Direction
+
+U4 splits into two scopes:
+
+- U4a: warm-start SpeechT5 baseline
+  - initialize from `microsoft/speecht5_tts`
+  - use official `SpeechT5Processor` text semantics
+  - keep the current LibriTTS Phase A holdout/eval stack
+  - keep the current Hydra / `TTSTask` / `src.evaluate` surfaces
+  - use freeze-first fine-tuning with explicit `freeze_backbone`, `trainable_modules`, and later `future_unfreeze_modules`
+- U4b: later conditioned efficient variant
+  - only after U4a is healthy
+  - add same-speaker conditioning through a small compatible adapter/projection path
+  - do not redesign the backbone
+
+Acceleration should be planned from day one for U4:
+
+- dataset reuse across epochs
+- DataLoader tuning
+- target mel cache contract
+- speaker embedding cache contract
+- eval progress logging and persisted summary path
+
+The detailed proposal and first implementation slice live in:
+
+- [docs/plans/2026-03-18-u4-pretrained-speecht5-design.md](plans/2026-03-18-u4-pretrained-speecht5-design.md)

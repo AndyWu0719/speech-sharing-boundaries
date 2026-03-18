@@ -24,12 +24,15 @@ class TTSBatch:
     mel: Tensor
     mel_lens: Tensor
     speaker_id: Tensor
+    texts: list[str] | None = None
     ref_audio: Tensor | None = None
     ref_audio_lens: Tensor | None = None
     ref_mel: Tensor | None = None
     ref_mel_lens: Tensor | None = None
 
     def __post_init__(self) -> None:
+        if self.texts is not None and len(self.texts) != int(self.text_tokens.shape[0]):
+            raise ValueError("texts must align with the TTS batch dimension when provided")
         if self.ref_audio is not None and self.ref_mel is not None:
             raise ValueError("exactly one of ref_audio or ref_mel may be provided")
         if self.ref_audio is not None and self.ref_audio_lens is None:

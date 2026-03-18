@@ -225,6 +225,53 @@ def test_tts_speecht5_faithful_u3_model_builds_with_guided_attention_and_paramet
     assert getattr(model, "uses_native_train_loss", False) is True
     assert get_model_spec("tts_speecht5_faithful_u3").family == "tts_only"
 
+
+def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_u4a_eval",
+    )
+
+    assert cfg.data.dataset_name == "libritts_repair_u4a"
+    assert cfg.data.sample_rate_hz == 16000
+    assert cfg.data.mel_backend == "speecht5_tts"
+    assert cfg.data.speecht5_processor_name_or_path == "microsoft/speecht5_tts"
+    assert cfg.data.speecht5_local_files_only is True
+    assert cfg.data.speecht5_cache_dir in (None, "null")
+    assert cfg.data.reference_mode == "none"
+    assert cfg.data.speaker_id_mode == "stable_corpus_id"
+    assert cfg.data.reuse_dataset_instance_across_epochs is True
+    assert cfg.data.mel_cache_dir in (None, "null")
+    assert cfg.data.speaker_embedding_cache_dir in (None, "null")
+    assert cfg.model.name == "tts_speecht5_warmstart_u4a"
+    assert cfg.model.pretrained_model_name_or_path == "microsoft/speecht5_tts"
+    assert cfg.model.processor_name_or_path == "microsoft/speecht5_tts"
+    assert cfg.model.freeze_backbone is True
+    assert list(cfg.model.trainable_modules)
+    assert list(cfg.model.future_unfreeze_modules)
+    assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+    assert cfg.experiment.eval_summary_path in (None, "null")
+    assert get_model_spec("tts_speecht5_warmstart_u4a").supports_checkpointless_evaluate is True
+
+
+def test_phasea_tts_warmstart_trainer_encodes_freeze_first_defaults_for_u4a() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_u4a",
+    )
+
+    assert cfg.trainer.max_steps == 100000
+    assert cfg.trainer.lr_scheduler == "linear_warmup_cosine_decay"
+    assert cfg.trainer.warmup_steps == 1000
+    assert cfg.trainer.learning_rate == pytest.approx(1.0e-4)
+    assert cfg.trainer.min_learning_rate == pytest.approx(1.0e-5)
+
 def test_phasea_tts_repair_trainer_encodes_warmup_decay_defaults_for_u2() -> None:
     cfg = compose_config(
         "task=tts_only",

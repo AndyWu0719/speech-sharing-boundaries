@@ -263,6 +263,7 @@ def _move_tts_batch(batch: TTSBatch, device: torch.device) -> TTSBatch:
         mel=batch.mel.to(device),
         mel_lens=batch.mel_lens.to(device),
         speaker_id=batch.speaker_id.to(device),
+        texts=batch.texts,
         ref_audio=ref_audio,
         ref_audio_lens=ref_audio_lens,
         ref_mel=ref_mel,

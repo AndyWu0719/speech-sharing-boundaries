@@ -34,6 +34,7 @@ from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
 from src.models.baselines.tts_speecht5_faithful_u3 import TTSSpeechT5FaithfulU3Model
 from src.models.baselines.tts_speecht5_repair_u2 import TTSSpeechT5RepairU2Model
+from src.models.baselines.tts_speecht5_warmstart_u4a import TTSSpeechT5WarmstartU4aModel
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -66,6 +67,7 @@ def _move_tts_batch(batch, device: torch.device):
         mel=batch.mel.to(device),
         mel_lens=batch.mel_lens.to(device),
         speaker_id=batch.speaker_id.to(device),
+        texts=batch.texts,
         ref_audio=ref_audio,
         ref_audio_lens=ref_audio_lens,
         ref_mel=ref_mel,
@@ -84,6 +86,24 @@ class TTSTask:
     def __init__(self, cfg: DictConfig) -> None:
         self.cfg = cfg
         self.tokenizer = GraphemeTokenizer()
+        self._dataset_cache: dict[tuple[str, str, str | None], LibriTTSDataset] = {}
+
+    def _resolve_speecht5_dataset_contract(self) -> tuple[str, bool, str | None]:
+        processor_name_or_path = self.cfg.data.get("speecht5_processor_name_or_path")
+        if processor_name_or_path in (None, "", "null"):
+            processor_name_or_path = self.cfg.model.get("processor_name_or_path", "microsoft/speecht5_tts")
+
+        local_files_only = self.cfg.data.get("speecht5_local_files_only")
+        if local_files_only in (None, "", "null"):
+            local_files_only = self.cfg.model.get("local_files_only", False)
+
+        cache_dir = self.cfg.data.get("speecht5_cache_dir")
+        if cache_dir in (None, "", "null"):
+            cache_dir = self.cfg.model.get("cache_dir")
+        if cache_dir in (None, "", "null"):
+            cache_dir = None
+
+        return str(processor_name_or_path), bool(local_files_only), None if cache_dir is None else str(cache_dir)
 
     def build_dataset(
         self,
@@ -106,9 +126,17 @@ class TTSTask:
         exclude_manifest = None
         if split_override is None and holdout_manifest not in (None, "", "null"):
             exclude_manifest = str(holdout_manifest)
-        return LibriTTSDataset(
+        split_value = str(split)
+        dataset_root_value = str(dataset_root)
+        cache_key = (split_value, dataset_root_value, exclude_manifest)
+        if bool(self.cfg.data.get("reuse_dataset_instance_across_epochs", False)) and cache_key in self._dataset_cache:
+            return self._dataset_cache[cache_key]
+        speecht5_processor_name_or_path, speecht5_local_files_only, speecht5_cache_dir = (
+            self._resolve_speecht5_dataset_contract()
+        )
+        dataset = LibriTTSDataset(
             root=Path(dataset_root),
-            split=str(split),
+            split=split_value,
             sample_rate_hz=int(self.cfg.data.sample_rate_hz),
             n_fft=int(self.cfg.data.n_fft),
             hop_length=int(self.cfg.data.hop_length),
@@ -120,18 +148,47 @@ class TTSTask:
             reference_mode=str(self.cfg.data.get("reference_mode", "none")),
             reference_splits=self.cfg.data.get("reference_splits"),
             exclude_manifest=exclude_manifest,
+            mel_cache_dir=self.cfg.data.get("mel_cache_dir"),
+            speaker_embedding_cache_dir=self.cfg.data.get("speaker_embedding_cache_dir"),
+            speaker_id_mode=str(self.cfg.data.get("speaker_id_mode", "stable_corpus_id")),
+            speecht5_processor_name_or_path=speecht5_processor_name_or_path,
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
+        if bool(self.cfg.data.get("reuse_dataset_instance_across_epochs", False)):
+            self._dataset_cache[cache_key] = dataset
+        return dataset
+
+    def _build_dataloader_kwargs(self, *, shuffle: bool, collate_fn, generator: torch.Generator | None = None) -> dict[str, object]:
+        num_workers = int(self.cfg.data.num_workers)
+        kwargs: dict[str, object] = {
+            "batch_size": int(self.cfg.data.batch_size),
+            "shuffle": shuffle,
+            "num_workers": num_workers,
+            "collate_fn": collate_fn,
+        }
+        if generator is not None:
+            kwargs["generator"] = generator
+        if "pin_memory" in self.cfg.data:
+            kwargs["pin_memory"] = bool(self.cfg.data.get("pin_memory", False))
+        if num_workers > 0:
+            if "persistent_workers" in self.cfg.data:
+                kwargs["persistent_workers"] = bool(self.cfg.data.get("persistent_workers", False))
+            prefetch_factor = self.cfg.data.get("prefetch_factor")
+            if prefetch_factor not in (None, "", "null"):
+                kwargs["prefetch_factor"] = int(prefetch_factor)
+        return kwargs
 
     def build_dataloader(self, epoch: int = 0) -> DataLoader:
         data_seed = int(self.cfg.trainer.get("data_seed", 0))
         generator = torch.Generator().manual_seed(data_seed + int(epoch))
         return DataLoader(
             self.build_dataset(),
-            batch_size=int(self.cfg.data.batch_size),
-            shuffle=True,
-            num_workers=int(self.cfg.data.num_workers),
-            collate_fn=TTSCollator(self.tokenizer),
-            generator=generator,
+            **self._build_dataloader_kwargs(
+                shuffle=True,
+                collate_fn=TTSCollator(self.tokenizer),
+                generator=generator,
+            ),
         )
 
     def build_eval_dataloader(self) -> DataLoader:
@@ -142,10 +199,10 @@ class TTSTask:
                 split_override=None if eval_split is None else str(eval_split),
                 dataset_root_override=None if eval_dataset_root in (None, "", "null") else str(eval_dataset_root),
             ),
-            batch_size=int(self.cfg.data.batch_size),
-            shuffle=False,
-            num_workers=int(self.cfg.data.num_workers),
-            collate_fn=lambda items: collate_tts_with_metadata(items, self.tokenizer),
+            **self._build_dataloader_kwargs(
+                shuffle=False,
+                collate_fn=lambda items: collate_tts_with_metadata(items, self.tokenizer),
+            ),
         )
 
     def build_model(self) -> nn.Module:
@@ -233,7 +290,62 @@ class TTSTask:
                 speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
                 sample_rate_hz=int(self.cfg.data.sample_rate_hz),
             )
+        if model_name == "tts_speecht5_warmstart_u4a":
+            return TTSSpeechT5WarmstartU4aModel(
+                pretrained_model_name_or_path=str(self.cfg.model.pretrained_model_name_or_path),
+                processor_name_or_path=str(self.cfg.model.processor_name_or_path),
+                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
+                num_speakers=int(self.cfg.model.num_speakers),
+                freeze_backbone=bool(self.cfg.model.get("freeze_backbone", True)),
+                trainable_modules=tuple(str(module_name) for module_name in self.cfg.model.get("trainable_modules", [])),
+                future_unfreeze_modules=tuple(
+                    str(module_name) for module_name in self.cfg.model.get("future_unfreeze_modules", [])
+                ),
+                local_files_only=bool(self.cfg.model.get("local_files_only", True)),
+                cache_dir=None if self.cfg.model.get("cache_dir") in (None, "", "null") else str(self.cfg.model.cache_dir),
+                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
+                minlenratio=float(self.cfg.model.get("minlenratio", 0.0)),
+                maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
+                max_speech_positions=int(self.cfg.model.max_speech_positions),
+            )
         raise ValueError(f"Unsupported TTS model: {model_name}")
+
+    def _build_model_forward_kwargs(self, *, model: nn.Module, batch) -> dict[str, object]:
+        model_kwargs: dict[str, object] = {
+            "text_tokens": batch.text_tokens,
+            "text_lens": batch.text_lens,
+            "mel_lens": batch.mel_lens,
+            "speaker_id": batch.speaker_id,
+            "ref_audio": batch.ref_audio,
+            "ref_audio_lens": batch.ref_audio_lens,
+            "ref_mel": batch.ref_mel,
+            "ref_mel_lens": batch.ref_mel_lens,
+            "mel": batch.mel,
+        }
+        if getattr(model, "uses_processor_texts", False):
+            if batch.texts is None:
+                raise ValueError(f"{type(model).__name__} requires raw texts in TTSBatch.texts")
+            model_kwargs["texts"] = list(batch.texts)
+        return model_kwargs
+
+    def _build_model_generate_kwargs(self, *, model: nn.Module, batch) -> dict[str, object]:
+        model_kwargs: dict[str, object] = {
+            "text_tokens": batch.text_tokens,
+            "text_lens": batch.text_lens,
+            "speaker_id": batch.speaker_id,
+            "ref_audio": batch.ref_audio,
+            "ref_audio_lens": batch.ref_audio_lens,
+            "ref_mel": batch.ref_mel,
+            "ref_mel_lens": batch.ref_mel_lens,
+            "max_frames": None
+            if self.cfg.model.get("max_speech_positions") in (None, "", "null")
+            else int(self.cfg.model.max_speech_positions),
+        }
+        if getattr(model, "uses_processor_texts", False):
+            if batch.texts is None:
+                raise ValueError(f"{type(model).__name__} requires raw texts in TTSBatch.texts")
+            model_kwargs["texts"] = list(batch.texts)
+        return model_kwargs
 
     def _length_loss(self, output: dict[str, torch.Tensor], mel_lens: torch.Tensor) -> torch.Tensor:
         if "predicted_mel_lens_float" not in output:
@@ -451,17 +563,7 @@ class TTSTask:
                 batch = _move_tts_batch(batch, device)
                 self._validate_batch_frame_budget(batch)
                 optimizer.zero_grad()
-                output = model(
-                    text_tokens=batch.text_tokens,
-                    text_lens=batch.text_lens,
-                    mel_lens=batch.mel_lens,
-                    speaker_id=batch.speaker_id,
-                    ref_audio=batch.ref_audio,
-                    ref_audio_lens=batch.ref_audio_lens,
-                    ref_mel=batch.ref_mel,
-                    ref_mel_lens=batch.ref_mel_lens,
-                    mel=batch.mel,
-                )
+                output = model(**self._build_model_forward_kwargs(model=model, batch=batch))
                 mel_loss_tensor = self._masked_l1(output["mel"], batch.mel, batch.mel_lens)
                 total_loss, length_loss, stop_loss, native_model_loss, loss_source = self._resolve_train_losses(
                     model=model,
@@ -534,7 +636,7 @@ def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path | None) -> Pat
     if configured not in (None, "", "null"):
         return Path(str(configured))
     if checkpoint_path is None:
-        raise ValueError("TTS evaluation without a checkpoint requires experiment.artifact_root")
+        return Path("outputs") / f"{cfg.experiment.name}_{cfg.model.name}_artifacts"
     return checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
 
 
@@ -556,6 +658,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     artifact_limit = int(cfg.experiment.get("tts_artifact_examples", 4))
     mel_backend_name = str(cfg.data.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
     waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
+    eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
+    eval_summary_path = cfg.experiment.get("eval_summary_path")
 
     tts_mel_total = 0.0
     tts_batches = 0
@@ -572,29 +676,11 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             assert isinstance(collated, TTSCollatorOutput)
             batch = _move_tts_batch(collated.batch, device)
             task._validate_batch_frame_budget(batch)
-            teacher_output = model(
-                text_tokens=batch.text_tokens,
-                text_lens=batch.text_lens,
-                mel_lens=batch.mel_lens,
-                speaker_id=batch.speaker_id,
-                ref_audio=batch.ref_audio,
-                ref_audio_lens=batch.ref_audio_lens,
-                ref_mel=batch.ref_mel,
-                ref_mel_lens=batch.ref_mel_lens,
-                mel=batch.mel,
-            )
+            teacher_output = model(**task._build_model_forward_kwargs(model=model, batch=batch))
             tts_mel_total += compute_mel_l1(teacher_output["mel"], batch.mel, batch.mel_lens)
             teacher_forced_trimmed_mels.extend(trim_reference_mels(teacher_output["mel"], batch.mel_lens.detach().cpu()))
 
-            generated_output = model.generate(
-                text_tokens=batch.text_tokens,
-                text_lens=batch.text_lens,
-                speaker_id=batch.speaker_id,
-                ref_audio=batch.ref_audio,
-                ref_audio_lens=batch.ref_audio_lens,
-                ref_mel=batch.ref_mel,
-                ref_mel_lens=batch.ref_mel_lens,
-            )
+            generated_output = model.generate(**task._build_model_generate_kwargs(model=model, batch=batch))
             generated_lens = generated_output["predicted_mel_lens"].detach().cpu()
             reference_len_batch = batch.mel_lens.detach().cpu()
             all_trimmed_mels.extend(trim_generated_mels(generated_output["mel"], generated_lens))
@@ -604,6 +690,11 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             predicted_lens.append(generated_lens)
             reference_lens.append(reference_len_batch)
             tts_batches += 1
+            if eval_progress_every_n_batches > 0 and tts_batches % eval_progress_every_n_batches == 0:
+                print(
+                    f"[tts_eval] completed_batches={tts_batches} "
+                    f"generated_examples={len(all_trimmed_mels)} artifact_root={artifact_root}"
+                )
 
     predicted_stack = torch.cat(predicted_lens, dim=0) if predicted_lens else torch.zeros(0, dtype=torch.long)
     reference_stack = torch.cat(reference_lens, dim=0) if reference_lens else torch.zeros(0, dtype=torch.long)
@@ -668,4 +759,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     summary.update({key: value for key, value in prefix_tts_summary_keys(teacher_forced_summary, "teacher_forced").items() if isinstance(value, (float, str))})
     summary.update({key: value for key, value in prefix_tts_summary_keys(generated_summary, "free_running").items() if isinstance(value, (float, str))})
     summary.update({key: value for key, value in generated_summary.items() if isinstance(value, (float, str))})
+    if eval_summary_path not in (None, "", "null"):
+        summary_path = Path(str(eval_summary_path))
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True))
     return summary

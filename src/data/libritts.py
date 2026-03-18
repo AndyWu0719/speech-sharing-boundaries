@@ -21,8 +21,13 @@ def _load_hifigan_v3_ljspeech_mel_transform():
     return prototype_pipelines.HIFIGAN_VOCODER_V3_LJSPEECH.get_mel_transform()
 
 
-@lru_cache(maxsize=1)
-def _load_speecht5_tts_feature_extractor():
+@lru_cache(maxsize=4)
+def _load_speecht5_tts_feature_extractor(
+    name_or_path: str,
+    *,
+    local_files_only: bool,
+    cache_dir: str | None,
+):
     try:
         from transformers import SpeechT5Processor
     except ImportError as error:  # pragma: no cover - depends on transformers install
@@ -30,7 +35,18 @@ def _load_speecht5_tts_feature_extractor():
             "LibriTTS mel backend 'speecht5_tts' requires transformers in conda env 'unified-asr-tts'."
         ) from error
 
-    return SpeechT5Processor.from_pretrained("microsoft/speecht5_tts").feature_extractor
+    try:
+        return SpeechT5Processor.from_pretrained(
+            name_or_path,
+            local_files_only=local_files_only,
+            cache_dir=cache_dir,
+        ).feature_extractor
+    except OSError as error:  # pragma: no cover - depends on local HF cache
+        raise RuntimeError(
+            "LibriTTS mel backend 'speecht5_tts' could not load the SpeechT5 processor from the local Hugging Face "
+            "cache. Populate the cache in conda env 'unified-asr-tts' or override "
+            "data.speecht5_local_files_only=false intentionally."
+        ) from error
 
 
 @dataclass(frozen=True)
@@ -61,6 +77,12 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         reference_splits: str | Iterable[str] | None = None,
         max_speakers: int | None = None,
         exclude_manifest: str | Path | None = None,
+        mel_cache_dir: str | Path | None = None,
+        speaker_embedding_cache_dir: str | Path | None = None,
+        speaker_id_mode: str = "stable_corpus_id",
+        speecht5_processor_name_or_path: str = "microsoft/speecht5_tts",
+        speecht5_local_files_only: bool = False,
+        speecht5_cache_dir: str | Path | None = None,
     ) -> None:
         self.root = Path(root)
         self.split = split
@@ -76,12 +98,24 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.reference_mode = reference_mode
         self.reference_splits = self._normalize_splits(reference_splits) if reference_splits is not None else self.splits
         self.max_speakers = max_speakers
+        self.speaker_id_mode = speaker_id_mode
         self.exclude_utterance_ids = self._load_excluded_utterance_ids(exclude_manifest)
+        # Cache directories are scaffolded for U4 acceleration planning. This batch only records the
+        # contract; dataset semantics remain unchanged until cache population/lookup is explicitly added.
+        self.mel_cache_dir = None if mel_cache_dir in (None, "", "null") else Path(mel_cache_dir)
+        self.speaker_embedding_cache_dir = (
+            None if speaker_embedding_cache_dir in (None, "", "null") else Path(speaker_embedding_cache_dir)
+        )
+        self.speecht5_processor_name_or_path = str(speecht5_processor_name_or_path)
+        self.speecht5_local_files_only = bool(speecht5_local_files_only)
+        self.speecht5_cache_dir = None if speecht5_cache_dir in (None, "", "null") else str(Path(speecht5_cache_dir))
         self._chapter_manifest_cache: dict[Path, dict[str, str]] = {}
         self.filtered_overlength_count = 0
         self.filtered_missing_reference_count = 0
         if self.overlength_policy not in {"error", "filter"}:
             raise ValueError(f"Unsupported LibriTTS overlength_policy: {self.overlength_policy}")
+        if self.speaker_id_mode not in {"stable_corpus_id", "dense_index"}:
+            raise ValueError(f"Unsupported LibriTTS speaker_id_mode: {self.speaker_id_mode}")
         if mel_backend == "default":
             self.mel_transform = torchaudio.transforms.MelSpectrogram(
                 sample_rate=sample_rate_hz,
@@ -125,7 +159,11 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
                     "LibriTTSDataset mel backend 'speecht5_tts' requires "
                     f"{expected}, but received {actual}"
                 )
-            self.mel_transform = _load_speecht5_tts_feature_extractor()
+            self.mel_transform = _load_speecht5_tts_feature_extractor(
+                self.speecht5_processor_name_or_path,
+                local_files_only=self.speecht5_local_files_only,
+                cache_dir=self.speecht5_cache_dir,
+            )
         else:
             raise ValueError(f"Unsupported LibriTTS mel backend: {mel_backend}")
         self.items = self._scan_items()
@@ -137,7 +175,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             self.items = [item for item in self.items if item[0] in allowed_speakers]
             self.reference_items = [item for item in self.reference_items if item[0] in allowed_speakers]
         speakers = sorted({speaker_key for speaker_key, _, _ in self.items})
-        self.speaker_to_id = {speaker_key: self._stable_speaker_id(speaker_key, fallback_index=index) for index, speaker_key in enumerate(speakers)}
+        self.speaker_to_id = self._build_speaker_id_mapping(speakers)
         self.reference_pool_by_speaker: dict[str, list[Path]] = {}
         for speaker_key, audio_path, _ in self.reference_items:
             self.reference_pool_by_speaker.setdefault(speaker_key, []).append(audio_path)
@@ -150,10 +188,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
                     "different-utterance references for low-count speakers."
                 )
             speakers = sorted({speaker_key for speaker_key, _, _ in self.items})
-            self.speaker_to_id = {
-                speaker_key: self._stable_speaker_id(speaker_key, fallback_index=index)
-                for index, speaker_key in enumerate(speakers)
-            }
+            self.speaker_to_id = self._build_speaker_id_mapping(speakers)
 
     def _normalize_splits(self, split: str | Iterable[str]) -> tuple[str, ...]:
         if isinstance(split, str):
@@ -308,6 +343,16 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         if speaker_key.isdigit():
             return int(speaker_key)
         return fallback_index
+
+    def _build_speaker_id_mapping(self, speakers: list[str]) -> dict[str, int]:
+        if self.speaker_id_mode == "stable_corpus_id":
+            return {
+                speaker_key: self._stable_speaker_id(speaker_key, fallback_index=index)
+                for index, speaker_key in enumerate(speakers)
+            }
+        if self.speaker_id_mode == "dense_index":
+            return {speaker_key: index for index, speaker_key in enumerate(speakers)}
+        raise ValueError(f"Unsupported LibriTTS speaker_id_mode: {self.speaker_id_mode}")
 
     def _has_same_speaker_reference(self, *, speaker_key: str, utterance_id: str) -> bool:
         candidates = self.reference_pool_by_speaker.get(speaker_key, [])

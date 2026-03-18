@@ -33,6 +33,12 @@ MODEL_SPECS = {
         "tts_only",
         "U3 small SpeechT5-faithful TTS row with guided attention and continuous speaker conditioning.",
     ),
+    "tts_speecht5_warmstart_u4a": ModelSpec(
+        "tts_speecht5_warmstart_u4a",
+        "tts_only",
+        "U4a warm-start SpeechT5 baseline with official processor semantics and freeze-first fine-tuning.",
+        supports_checkpointless_evaluate=True,
+    ),
     "unified_full_share": ModelSpec("unified_full_share", "unified", "Single shared latent/state."),
     "unified_full_share_300m": ModelSpec(
         "unified_full_share_300m",

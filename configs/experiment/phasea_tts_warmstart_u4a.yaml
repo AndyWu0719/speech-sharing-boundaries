@@ -1,0 +1,16 @@
+name: phasea_tts_warmstart_u4a
+dry_run: false
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 16
+tts_waveform_backend: speecht5_hifigan
+tts_intelligibility_backend: torchaudio_wav2vec2_asr_base_960h
+resume_from_checkpoint: false
+readout_steps: [20000, 40000, 60000, 80000, 100000]
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 8
+asr_decode_examples: 16
+eval_progress_every_n_batches: 25
+eval_summary_path: null

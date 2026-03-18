@@ -105,6 +105,7 @@ def collate_tts_with_metadata(items: list[object], tokenizer: GraphemeTokenizer)
         mel=mel,
         mel_lens=mel_lens,
         speaker_id=speaker_id,
+        texts=[item.text for item in items],
         ref_audio=ref_audio,
         ref_audio_lens=ref_audio_lens,
         ref_mel=ref_mel,
