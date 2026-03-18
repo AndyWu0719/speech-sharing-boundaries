@@ -490,7 +490,8 @@ def test_run_tts_evaluation_persists_running_summary_and_logs_progress(monkeypat
     monkeypatch.setattr("src.tasks.tts_task.save_tts_artifacts", lambda **kwargs: 0)
 
     def fake_summarize(**kwargs):
-        del kwargs
+        progress_callback = kwargs["progress_callback"]
+        progress_callback("waveform_metrics", {"emitted_by_test": "1"})
         running_snapshots.append(json.loads(summary_path.read_text()))
         return {
             "tts_asr_backend": "debug_constant_blank_asr",
@@ -508,13 +509,141 @@ def test_run_tts_evaluation_persists_running_summary_and_logs_progress(monkeypat
     assert running_snapshots[-1]["status"] == "running"
     assert running_snapshots[-1]["tts_eval_batches"] == 2.0
     assert running_snapshots[-1]["tts_generated_examples"] == 2.0
+    assert running_snapshots[-1]["tts_eval_profile"] == "full"
+    assert running_snapshots[-1]["tts_eval_substage"] == "free_running.waveform_metrics"
     assert "[tts_eval] starting" in output
     assert "[tts_eval] completed_batches=1" in output
     assert "[tts_eval] completed_batches=2" in output
-    assert "[tts_eval] finished completed_batches=2" in output
+    assert "[tts_eval] stage=free_running.waveform_metrics" in output
+    assert "[tts_eval] finished profile=full completed_batches=2" in output
     assert summary["status"] == "completed"
     assert persisted["status"] == "completed"
     assert persisted["tts_eval_batches"] == 2.0
+
+
+def test_run_tts_evaluation_fast_profile_omits_slow_waveform_metrics(monkeypatch, tmp_path: Path) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_eval.pt"
+    artifact_root = tmp_path / "tts_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts",
+        "model=tts_mel",
+        "experiment=phasea_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=2",
+        "data.num_workers=0",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        "experiment.tts_eval_profile=fast",
+        "experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.compute_waveform_objective_metrics",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("fast profile should skip waveform objective metrics")),
+    )
+
+    summary = run_tts_evaluation(cfg)
+
+    assert summary["status"] == "completed"
+    assert summary["tts_eval_profile"] == "fast"
+    assert "tts_waveform_pesq" not in summary
+    assert "tts_stoi" not in summary
+    assert "tts_estoi" not in summary
+    assert "tts_mcd" not in summary
+    assert "teacher_forced_tts_asr_wer" in summary
+    assert "free_running_tts_asr_wer" in summary
+    assert "tts_mel_ssim" in summary
+
+
+def test_run_tts_evaluation_full_profile_reuses_reference_waveforms_across_summary_passes(
+    monkeypatch, tmp_path: Path
+) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_eval.pt"
+    artifact_root = tmp_path / "tts_artifacts"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts",
+        "model=tts_mel",
+        "experiment=phasea_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=2",
+        "data.num_workers=0",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        "experiment.tts_eval_profile=full",
+        "experiment.tts_intelligibility_backend=debug_constant_blank_asr",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    reference_waveforms = [torch.ones(1, 64), torch.ones(1, 64)]
+    prepared_reference_waveforms = [torch.ones(64), torch.ones(64)]
+    render_calls: list[int] = []
+    received_reference_waveforms: list[object] = []
+    received_prepared_reference_waveforms: list[object] = []
+
+    monkeypatch.setattr("src.tasks.tts_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr(
+        "src.tasks.tts_task.render_mels_to_waveforms",
+        lambda **kwargs: render_calls.append(1) or reference_waveforms,
+    )
+    monkeypatch.setattr(
+        "src.tasks.tts_task.prepare_reference_waveforms_for_objective_metrics",
+        lambda reference_waveforms, sample_rate_hz: prepared_reference_waveforms,
+    )
+
+    def fake_summarize(**kwargs):
+        received_reference_waveforms.append(kwargs["reference_waveforms"])
+        received_prepared_reference_waveforms.append(kwargs["prepared_reference_waveforms_for_metrics"])
+        return {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 1.0,
+            "tts_asr_cer": 1.0,
+        }
+
+    monkeypatch.setattr("src.tasks.tts_task.summarize_generated_tts_outputs", fake_summarize)
+
+    summary = run_tts_evaluation(cfg)
+
+    assert summary["status"] == "completed"
+    assert render_calls == [1]
+    assert received_reference_waveforms == [reference_waveforms, reference_waveforms]
+    assert received_prepared_reference_waveforms == [prepared_reference_waveforms, prepared_reference_waveforms]
 
 
 def test_evaluate_run_reaches_checkpoint_backed_tts_only_eval(monkeypatch, tmp_path: Path) -> None:

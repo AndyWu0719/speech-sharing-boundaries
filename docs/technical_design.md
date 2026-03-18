@@ -27,9 +27,10 @@ Hydra groups remain:
 
 - `asr_only` and `tts_only` are anchor rows for recipe validation and runtime-protected baseline surfaces
 - external SpeechT5 control is the current TTS comparison anchor for validating the eval stack
-- repaired `tts_only` is the active engineering milestone
+- the active TTS engineering baseline is the warm-start row `tts_speecht5_warmstart_u4a`
+- U2 and U3 remain in the repository as evidence-bearing TTS repair rows, not the active mainline
 - legacy `unified_shared_trunk` is retained as the U0 resume target, but it is not the current launch priority
-- the mainline sharing claim is not evaluated until repaired `tts_only` is usable enough to resume unified work
+- the mainline sharing claim is not evaluated until the pretrained-compatible TTS baseline is usable enough to resume unified work
 - after unified U0 is usable, the comparison surface is the canonical three-row family: `unified_full_share`, `unified_shared_trunk`, and `unified_factorized_content_only`
 
 ## Surface Split
@@ -38,7 +39,10 @@ Hydra groups remain:
   - `task=asr_only`, `model=asr_ctc`
   - `task=tts_only`, `model=tts_mel`
   - `task=tts_only`, `model=tts_speecht5_external_control` for eval-only control
-  - `task=tts_only`, `model=tts_speecht5_faithful_u3` for active repair training
+  - `task=tts_only`, `model=tts_speecht5_warmstart_u4a` for active warm-start training and staged eval
+  - preserved TTS evidence rows:
+    - `task=tts_only`, `model=tts_speecht5_repair_u2`
+    - `task=tts_only`, `model=tts_speecht5_faithful_u3`
   - legacy `task=unified_shared_trunk`, `model=unified_shared_trunk` as frozen U0 reference
   - legacy `task=unified_factorized`, `model=unified_factorized` for compatibility and exploratory reference
 - Phase B canonical comparison family:
@@ -92,6 +96,7 @@ Hydra groups remain:
 - the first promotion gate is a usable unified checkpoint family, not probe separation
 - the legacy/default TTS eval surface still supports Griffin-Lim waveform artifacts for diagnostics
 - the repaired TTS eval surface adds an explicit frozen-vocoder path and still does not replace human listening tests
+- TTS eval stage 1 acceleration is now part of the active U4a surface: `tts_eval_profile=fast` for staged checkpoint monitoring and `tts_eval_profile=full` for canonical full reporting
 
 ## Archive Boundary
 
@@ -104,7 +109,9 @@ The current blocker is not ASR. The current blocker is TTS free-running intellig
 - do not make sharing-boundary claims from the present Phase A/U0 TTS results
 - do not promote to canonical Phase B comparison yet
 - do not resume unified launch as the main engineering priority yet
-- treat repaired `tts_only` as the next gating milestone, but do not continue the scratch-style U3 recipe as the mainline answer
+- treat the pretrained-compatible U4a row as the active gating milestone
+- preserve U2 and U3 as failure-mode evidence, but do not continue the scratch-style U3 recipe as the mainline answer
+- if needed, reconfirm ASR-only before resuming unified experiments on the pretrained-compatible chassis
 
 ## U1 TTS Repair Baseline
 
@@ -156,7 +163,7 @@ Highest-value gaps identified against the official public SpeechT5 TTS stack:
   - no official guided-attention stabilization
   - different spectrogram/vocoder contract from public SpeechT5
 
-## External SpeechT5 Control And U3
+## External SpeechT5 Control, Historical U2/U3 Evidence, And U4 Mainline
 
 - add a frozen external control row:
   - `task=tts_only`
@@ -168,7 +175,7 @@ Highest-value gaps identified against the official public SpeechT5 TTS stack:
   - `microsoft/speecht5_hifigan`
   - `microsoft/wavlm-base-plus-sv`
 
-U3 is the next trainable small-model repair row:
+U3 is the last scratch-style small-model repair row in the evidence chain, not the active mainline:
 
 - `model=tts_speecht5_faithful_u3`
 - default size stays practical at about `116M` parameters
@@ -190,7 +197,7 @@ Current interpretation:
 
 - external control has already shown non-floor free-running intelligibility on this eval stack
 - U2 still fails free-running intelligibility and shows severe over-generation
-- U3 preserves useful evidence about the failure mode, but the next implementation direction should be pretrained-compatible U4 warm-start rather than another scratch continuation
+- U3 preserves useful evidence about the failure mode, but the next implementation direction is the pretrained-compatible U4 warm-start rather than another scratch continuation
 
 ## U4 Warm-Start Direction
 
@@ -206,6 +213,11 @@ U4 splits into two scopes:
   - only after U4a is healthy
   - add same-speaker conditioning through a small compatible adapter/projection path
   - do not redesign the backbone
+
+Current U4 status:
+
+- U4a is now the active TTS baseline and the current mainline for downstream unified reuse
+- the next research phase should build on the U4a chassis rather than the scratch U3 path
 
 Acceleration should be planned from day one for U4:
 

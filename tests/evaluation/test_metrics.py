@@ -8,6 +8,7 @@ from src.evaluation.tts_metrics import (
     compute_mel_ssim,
     compute_waveform_objective_metrics,
     render_mels_to_waveforms,
+    summarize_generated_tts_outputs,
     summarize_tts_intelligibility,
 )
 
@@ -177,3 +178,54 @@ def test_render_mels_to_waveforms_with_griffin_lim_handles_short_mels() -> None:
     assert len(waveforms) == 1
     assert waveforms[0].shape[0] == 1
     assert waveforms[0].shape[1] > 0
+
+
+def test_summarize_generated_tts_outputs_fast_profile_skips_waveform_objective_metrics(monkeypatch) -> None:
+    render_calls: list[int] = []
+
+    def fake_render(
+        trimmed_mels,
+        sample_rate_hz,
+        n_fft,
+        hop_length,
+        win_length,
+        n_mels,
+        mel_backend_name,
+        waveform_backend_name,
+    ):
+        del sample_rate_hz, n_fft, hop_length, win_length, n_mels, mel_backend_name, waveform_backend_name
+        render_calls.append(len(trimmed_mels))
+        return [torch.ones(1, 512) for _ in trimmed_mels]
+
+    monkeypatch.setattr("src.evaluation.tts_metrics.render_mels_to_waveforms", fake_render)
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
+        lambda waveforms, sample_rate_hz, backend_name: ["shared content" for _ in waveforms],
+    )
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics.compute_waveform_objective_metrics",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("fast profile should skip waveform objective metrics")),
+    )
+
+    summary = summarize_generated_tts_outputs(
+        predicted_mels=[torch.zeros(6, 80)],
+        reference_mels=[torch.zeros(6, 80)],
+        references=["shared content"],
+        sample_rate_hz=16_000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="speecht5_tts",
+        waveform_backend_name="speecht5_hifigan",
+        asr_backend_name="debug_constant_blank_asr",
+        eval_profile="fast",
+    )
+
+    assert render_calls == [1]
+    assert summary["tts_eval_profile"] == "fast"
+    assert summary["tts_asr_backend"] == "debug_constant_blank_asr"
+    assert "tts_waveform_pesq" not in summary
+    assert "tts_stoi" not in summary
+    assert "tts_estoi" not in summary
+    assert "tts_mcd" not in summary

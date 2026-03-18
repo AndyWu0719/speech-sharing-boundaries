@@ -256,6 +256,7 @@ def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
     assert list(cfg.model.trainable_modules)
     assert list(cfg.model.future_unfreeze_modules)
     assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+    assert cfg.experiment.tts_eval_profile == "fast"
     assert cfg.experiment.eval_progress_every_n_batches == 25
     assert cfg.experiment.eval_summary_path in (None, "null")
     assert get_model_spec("tts_speecht5_warmstart_u4a").supports_checkpointless_evaluate is True
@@ -297,6 +298,7 @@ def test_phasea_data_and_experiment_leaves_compose() -> None:
     assert tts_cfg.data.eval_split == "eval-heldout"
     assert tts_cfg.data.holdout_protocol == "speaker_preserving_utterance_holdout"
     assert tts_cfg.experiment.asr_decode_examples == 16
+    assert tts_cfg.experiment.tts_eval_profile == "full"
 
     asr_cfg = compose_config("task=asr_only", "data=librispeech_phasea_clean100_devclean", "model=asr_ctc", "experiment=phasea_eval")
     assert asr_cfg.data.eval_split == "dev-clean"

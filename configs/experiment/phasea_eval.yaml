@@ -3,6 +3,7 @@ dry_run: false
 multitask_sampling: alternating
 checkpoint_path: null
 artifact_root: null
+tts_eval_profile: full
 resume_from_checkpoint: true
 eval_batches: 0
 probe_batches: 0
@@ -10,6 +11,8 @@ eval_modalities: all
 compute_asr_beam_metrics: true
 asr_beam_size: 4
 asr_decode_examples: 16
+tts_waveform_backend: griffin_lim
+tts_intelligibility_backend: torchaudio_wav2vec2_asr_base_960h
 tts_metric_examples: 0
 tts_artifact_examples: 16
 tts_save_artifacts: true

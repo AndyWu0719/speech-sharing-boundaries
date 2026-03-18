@@ -4,6 +4,7 @@ import importlib
 import json
 import math
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -21,6 +22,8 @@ HIFIGAN_TTS_WAVEFORM_BACKEND = "hifigan_v3_ljspeech"
 SPEECHT5_TTS_WAVEFORM_BACKEND = "speecht5_hifigan"
 DEFAULT_TTS_ASR_BACKEND = "torchaudio_wav2vec2_asr_base_960h"
 DEBUG_TTS_ASR_BACKEND = "debug_constant_blank_asr"
+TTS_EVAL_PROFILE_FAST = "fast"
+TTS_EVAL_PROFILE_FULL = "full"
 _TEXT_NORMALIZER = GraphemeTokenizer()
 _WAVEFORM_METRIC_SAMPLE_RATE_HZ = 16_000
 _MCD_MFCC_DIM = 13
@@ -421,6 +424,28 @@ def _align_metric_waveforms(
     return predicted, reference
 
 
+def _align_prepared_metric_waveforms(
+    predicted_waveform: torch.Tensor,
+    prepared_reference_waveform: torch.Tensor,
+    sample_rate_hz: int,
+    target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    predicted = _prepare_waveform_for_metrics(
+        predicted_waveform,
+        sample_rate_hz=sample_rate_hz,
+        target_sample_rate_hz=target_sample_rate_hz,
+    )
+    reference = prepared_reference_waveform.detach().cpu().float()
+    aligned_length = max(1, min(predicted.numel(), reference.numel()))
+    predicted = predicted[:aligned_length]
+    reference = reference[:aligned_length]
+    if aligned_length < _MIN_WAVEFORM_METRIC_SAMPLES:
+        pad_width = _MIN_WAVEFORM_METRIC_SAMPLES - aligned_length
+        predicted = torch.nn.functional.pad(predicted, (0, pad_width))
+        reference = torch.nn.functional.pad(reference, (0, pad_width))
+    return predicted, reference
+
+
 def _compute_mfcc_frames(
     waveform: torch.Tensor,
     sample_rate_hz: int,
@@ -470,13 +495,22 @@ def compute_mcd(
     reference_waveform: torch.Tensor,
     sample_rate_hz: int,
     target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+    prepared_reference_waveform_for_metrics: torch.Tensor | None = None,
 ) -> float:
-    predicted, reference = _align_metric_waveforms(
-        predicted_waveform,
-        reference_waveform,
-        sample_rate_hz=sample_rate_hz,
-        target_sample_rate_hz=target_sample_rate_hz,
-    )
+    if prepared_reference_waveform_for_metrics is None:
+        predicted, reference = _align_metric_waveforms(
+            predicted_waveform,
+            reference_waveform,
+            sample_rate_hz=sample_rate_hz,
+            target_sample_rate_hz=target_sample_rate_hz,
+        )
+    else:
+        predicted, reference = _align_prepared_metric_waveforms(
+            predicted_waveform,
+            prepared_reference_waveform=prepared_reference_waveform_for_metrics,
+            sample_rate_hz=sample_rate_hz,
+            target_sample_rate_hz=target_sample_rate_hz,
+        )
     predicted_frames = _compute_mfcc_frames(predicted, sample_rate_hz=target_sample_rate_hz)
     reference_frames = _compute_mfcc_frames(reference, sample_rate_hz=target_sample_rate_hz)
     if predicted_frames.numel() == 0 or reference_frames.numel() == 0:
@@ -490,27 +524,56 @@ def compute_mcd(
     return float((10.0 / np.log(10.0)) * np.sqrt(2.0) * average_distance)
 
 
+def prepare_reference_waveforms_for_objective_metrics(
+    reference_waveforms: list[torch.Tensor],
+    sample_rate_hz: int,
+    target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+) -> list[torch.Tensor]:
+    return [
+        _prepare_waveform_for_metrics(
+            waveform,
+            sample_rate_hz=sample_rate_hz,
+            target_sample_rate_hz=target_sample_rate_hz,
+        )
+        for waveform in reference_waveforms
+    ]
+
+
 def compute_waveform_objective_metrics(
     predicted_waveforms: list[torch.Tensor],
     reference_waveforms: list[torch.Tensor],
     sample_rate_hz: int,
     target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
+    prepared_reference_waveforms_for_metrics: list[torch.Tensor] | None = None,
 ) -> dict[str, float]:
     pesq_module = _load_metric_dependency("pesq", "pesq")
     pystoi_module = _load_metric_dependency("pystoi", "pystoi")
+    if prepared_reference_waveforms_for_metrics is not None and len(prepared_reference_waveforms_for_metrics) != len(reference_waveforms):
+        raise ValueError("prepared_reference_waveforms_for_metrics must align with reference_waveforms")
 
     pesq_scores: list[float] = []
     stoi_scores: list[float] = []
     estoi_scores: list[float] = []
     mcd_scores: list[float] = []
 
-    for predicted_waveform, reference_waveform in zip(predicted_waveforms, reference_waveforms, strict=True):
-        predicted, reference = _align_metric_waveforms(
-            predicted_waveform,
-            reference_waveform,
-            sample_rate_hz=sample_rate_hz,
-            target_sample_rate_hz=target_sample_rate_hz,
-        )
+    for index, (predicted_waveform, reference_waveform) in enumerate(
+        zip(predicted_waveforms, reference_waveforms, strict=True)
+    ):
+        prepared_reference = None if prepared_reference_waveforms_for_metrics is None else prepared_reference_waveforms_for_metrics[index]
+        if prepared_reference is None:
+            predicted, reference = _align_metric_waveforms(
+                predicted_waveform,
+                reference_waveform,
+                sample_rate_hz=sample_rate_hz,
+                target_sample_rate_hz=target_sample_rate_hz,
+            )
+        else:
+            predicted, reference = _align_prepared_metric_waveforms(
+                predicted_waveform,
+                prepared_reference_waveform=prepared_reference,
+                sample_rate_hz=sample_rate_hz,
+                target_sample_rate_hz=target_sample_rate_hz,
+            )
         predicted_np = predicted.numpy().astype(np.float32)
         reference_np = reference.numpy().astype(np.float32)
         try:
@@ -534,6 +597,7 @@ def compute_waveform_objective_metrics(
                 reference_waveform,
                 sample_rate_hz=sample_rate_hz,
                 target_sample_rate_hz=target_sample_rate_hz,
+                prepared_reference_waveform_for_metrics=prepared_reference,
             )
         )
 
@@ -557,7 +621,24 @@ def summarize_generated_tts_outputs(
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
     asr_backend_name: str = DEFAULT_TTS_ASR_BACKEND,
+    eval_profile: str = TTS_EVAL_PROFILE_FULL,
+    reference_waveforms: list[torch.Tensor] | None = None,
+    prepared_reference_waveforms_for_metrics: list[torch.Tensor] | None = None,
+    progress_callback=None,
 ) -> dict[str, object]:
+    if eval_profile not in (TTS_EVAL_PROFILE_FAST, TTS_EVAL_PROFILE_FULL):
+        raise ValueError(f"Unsupported TTS eval profile: {eval_profile}")
+
+    def _emit_progress(stage_name: str, *, event: str, stage_elapsed_sec: float | None = None) -> None:
+        if progress_callback is None:
+            return
+        payload: dict[str, float | str] = {"event": event}
+        if stage_elapsed_sec is not None:
+            payload["stage_elapsed_sec"] = float(stage_elapsed_sec)
+        progress_callback(stage_name, payload)
+
+    stage_started_at = perf_counter()
+    _emit_progress("render_predicted_waveforms", event="start")
     predicted_waveforms = render_mels_to_waveforms(
         predicted_mels,
         sample_rate_hz=sample_rate_hz,
@@ -568,31 +649,50 @@ def summarize_generated_tts_outputs(
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
     )
-    reference_waveforms = render_mels_to_waveforms(
-        reference_mels,
-        sample_rate_hz=sample_rate_hz,
-        n_fft=n_fft,
-        hop_length=hop_length,
-        win_length=win_length,
-        n_mels=n_mels,
-        mel_backend_name=mel_backend_name,
-        waveform_backend_name=waveform_backend_name,
-    )
+    _emit_progress("render_predicted_waveforms", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
+
+    if eval_profile == TTS_EVAL_PROFILE_FULL and reference_waveforms is None:
+        stage_started_at = perf_counter()
+        _emit_progress("render_reference_waveforms", event="start")
+        reference_waveforms = render_mels_to_waveforms(
+            reference_mels,
+            sample_rate_hz=sample_rate_hz,
+            n_fft=n_fft,
+            hop_length=hop_length,
+            win_length=win_length,
+            n_mels=n_mels,
+            mel_backend_name=mel_backend_name,
+            waveform_backend_name=waveform_backend_name,
+        )
+        _emit_progress("render_reference_waveforms", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
+
+    stage_started_at = perf_counter()
+    _emit_progress("asr_intelligibility", event="start")
     hypotheses = transcribe_waveforms_with_asr_backend(
         predicted_waveforms,
         sample_rate_hz=sample_rate_hz,
         backend_name=asr_backend_name,
     )
+    _emit_progress("asr_intelligibility", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
     summary = summarize_tts_intelligibility(references, hypotheses, backend_name=asr_backend_name)
     summary["tts_mel_ssim"] = compute_average_mel_ssim(predicted_mels, reference_mels)
     summary["tts_waveform_backend"] = waveform_backend_name
-    summary.update(
-        compute_waveform_objective_metrics(
-            predicted_waveforms=predicted_waveforms,
-            reference_waveforms=reference_waveforms,
-            sample_rate_hz=sample_rate_hz,
+    summary["tts_eval_profile"] = eval_profile
+    if eval_profile == TTS_EVAL_PROFILE_FULL:
+        if reference_waveforms is None:
+            raise ValueError("Full TTS eval requires reference waveforms")
+        stage_started_at = perf_counter()
+        _emit_progress("waveform_metrics", event="start")
+        summary.update(
+            compute_waveform_objective_metrics(
+                predicted_waveforms=predicted_waveforms,
+                reference_waveforms=reference_waveforms,
+                sample_rate_hz=sample_rate_hz,
+                prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
+            )
         )
-    )
+        _emit_progress("waveform_metrics", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
+    _emit_progress("summary_complete", event="done")
     return summary
 
 

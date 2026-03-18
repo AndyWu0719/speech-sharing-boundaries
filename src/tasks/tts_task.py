@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from time import perf_counter
 
 import torch
 import torch.nn.functional as F
@@ -15,6 +16,8 @@ from src.data.tokenizer import GraphemeTokenizer
 from src.evaluation.asr_metrics import decode_references
 from src.evaluation.tts_metrics import (
     DEFAULT_TTS_ASR_BACKEND,
+    TTS_EVAL_PROFILE_FAST,
+    TTS_EVAL_PROFILE_FULL,
     DEFAULT_TTS_MEL_BACKEND,
     DEFAULT_TTS_WAVEFORM_BACKEND,
     compute_collapsed_output_rate,
@@ -22,7 +25,9 @@ from src.evaluation.tts_metrics import (
     compute_finite_output_rate,
     compute_mel_l1,
     compute_non_silent_rate,
+    prepare_reference_waveforms_for_objective_metrics,
     prefix_tts_summary_keys,
+    render_mels_to_waveforms,
     save_tts_artifacts,
     summarize_generated_tts_outputs,
     trim_reference_mels,
@@ -658,6 +663,13 @@ def _resolve_artifact_root(cfg: DictConfig, checkpoint_path: Path | None) -> Pat
     return checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
 
 
+def _resolve_tts_eval_profile(cfg: DictConfig) -> str:
+    profile = str(cfg.experiment.get("tts_eval_profile", TTS_EVAL_PROFILE_FULL))
+    if profile not in (TTS_EVAL_PROFILE_FAST, TTS_EVAL_PROFILE_FULL):
+        raise ValueError(f"experiment.tts_eval_profile must be one of ('{TTS_EVAL_PROFILE_FAST}', '{TTS_EVAL_PROFILE_FULL}'), received {profile}")
+    return profile
+
+
 def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     device = _resolve_device()
     checkpoint_path = resolve_tts_checkpoint_path(cfg)
@@ -675,6 +687,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     artifact_limit = int(cfg.experiment.get("tts_artifact_examples", 4))
     mel_backend_name = str(cfg.data.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
     waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
+    eval_profile = _resolve_tts_eval_profile(cfg)
     eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
     eval_summary_path = cfg.experiment.get("eval_summary_path")
     if eval_progress_every_n_batches < 0:
@@ -683,20 +696,25 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         )
 
     checkpoint_step = float(checkpoint.get("completed_steps", 0))
-    _persist_eval_summary(
-        eval_summary_path,
-        {
+    eval_started_at = perf_counter()
+    summary_stage_timings: dict[str, float] = {}
+
+    def _persist_running_eval_summary(stage_name: str, stage_event: str = "progress", **extra: float | str) -> None:
+        running_summary: dict[str, float | str] = {
             "status": "running",
             "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
             "checkpoint_step": checkpoint_step,
-            "tts_eval_batches": 0.0,
-            "tts_generated_examples": 0.0,
+            "tts_eval_profile": eval_profile,
+            "tts_eval_batches": float(tts_batches),
+            "tts_generated_examples": float(len(all_trimmed_mels)),
             "tts_artifact_root": str(artifact_root),
-        },
-    )
-    if eval_progress_every_n_batches > 0:
-        target_batches = "all" if max_eval_batches <= 0 else str(max_eval_batches)
-        print(f"[tts_eval] starting target_batches={target_batches} artifact_root={artifact_root}", flush=True)
+            "tts_eval_substage": stage_name,
+            "tts_eval_substage_event": stage_event,
+            "tts_eval_elapsed_sec": round(perf_counter() - eval_started_at, 6),
+            "tts_eval_stage_timings_json": json.dumps(summary_stage_timings, sort_keys=True),
+        }
+        running_summary.update(extra)
+        _persist_eval_summary(eval_summary_path, running_summary)
 
     tts_mel_total = 0.0
     tts_batches = 0
@@ -707,6 +725,14 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     references: list[str] = []
     predicted_lens: list[torch.Tensor] = []
     reference_lens: list[torch.Tensor] = []
+
+    _persist_running_eval_summary("collect_batches", stage_event="start")
+    if eval_progress_every_n_batches > 0:
+        target_batches = "all" if max_eval_batches <= 0 else str(max_eval_batches)
+        print(
+            f"[tts_eval] starting profile={eval_profile} target_batches={target_batches} artifact_root={artifact_root}",
+            flush=True,
+        )
 
     with torch.no_grad():
         for collated in _limit_batches(task.build_eval_dataloader(), max_eval_batches):
@@ -727,17 +753,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             predicted_lens.append(generated_lens)
             reference_lens.append(reference_len_batch)
             tts_batches += 1
-            _persist_eval_summary(
-                eval_summary_path,
-                {
-                    "status": "running",
-                    "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
-                    "checkpoint_step": checkpoint_step,
-                    "tts_eval_batches": float(tts_batches),
-                    "tts_generated_examples": float(len(all_trimmed_mels)),
-                    "tts_artifact_root": str(artifact_root),
-                },
-            )
+            _persist_running_eval_summary("collect_batches")
             if eval_progress_every_n_batches > 0 and tts_batches % eval_progress_every_n_batches == 0:
                 print(
                     f"[tts_eval] completed_batches={tts_batches} "
@@ -747,6 +763,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
 
     predicted_stack = torch.cat(predicted_lens, dim=0) if predicted_lens else torch.zeros(0, dtype=torch.long)
     reference_stack = torch.cat(reference_lens, dim=0) if reference_lens else torch.zeros(0, dtype=torch.long)
+    _persist_running_eval_summary("saving_artifacts", stage_event="start")
     artifact_count = save_tts_artifacts(
         trimmed_mels=all_trimmed_mels,
         utterance_ids=all_utterance_ids,
@@ -760,6 +777,44 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         waveform_backend_name=waveform_backend_name,
         limit=artifact_limit,
     )
+    _persist_running_eval_summary("saving_artifacts", stage_event="done", tts_artifact_count=float(artifact_count))
+
+    reference_waveforms = None
+    prepared_reference_waveforms_for_metrics = None
+    if eval_profile == TTS_EVAL_PROFILE_FULL:
+        _persist_running_eval_summary("preparing_reference_waveforms", stage_event="start")
+        reference_waveforms = render_mels_to_waveforms(
+            trimmed_mels=all_reference_mels,
+            sample_rate_hz=int(cfg.data.sample_rate_hz),
+            n_fft=int(cfg.data.n_fft),
+            hop_length=int(cfg.data.hop_length),
+            win_length=int(cfg.data.win_length),
+            n_mels=int(cfg.data.n_mels),
+            mel_backend_name=mel_backend_name,
+            waveform_backend_name=waveform_backend_name,
+        )
+        prepared_reference_waveforms_for_metrics = prepare_reference_waveforms_for_objective_metrics(
+            reference_waveforms=reference_waveforms,
+            sample_rate_hz=int(cfg.data.sample_rate_hz),
+        )
+        _persist_running_eval_summary("preparing_reference_waveforms", stage_event="done")
+
+    def _build_summary_progress_callback(summary_prefix: str):
+        def _callback(stage_name: str, payload: dict[str, float | str]) -> None:
+            stage_key = f"{summary_prefix}.{stage_name}"
+            stage_event = str(payload.get("event", "progress"))
+            if "stage_elapsed_sec" in payload:
+                summary_stage_timings[stage_key] = float(payload["stage_elapsed_sec"])
+            summary_payload = {f"tts_eval_{key}": value for key, value in payload.items() if key != "event"}
+            _persist_running_eval_summary(stage_key, stage_event=stage_event, **summary_payload)
+            if eval_progress_every_n_batches > 0:
+                elapsed_suffix = ""
+                if "stage_elapsed_sec" in payload:
+                    elapsed_suffix = f" stage_elapsed_sec={float(payload['stage_elapsed_sec']):.3f}"
+                print(f"[tts_eval] stage={stage_key} event={stage_event}{elapsed_suffix}", flush=True)
+
+        return _callback
+
     teacher_forced_summary = summarize_generated_tts_outputs(
         predicted_mels=teacher_forced_trimmed_mels,
         reference_mels=all_reference_mels,
@@ -772,6 +827,10 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
         asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+        eval_profile=eval_profile,
+        reference_waveforms=reference_waveforms,
+        prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
+        progress_callback=_build_summary_progress_callback("teacher_forced"),
     )
     generated_summary = summarize_generated_tts_outputs(
         predicted_mels=all_trimmed_mels,
@@ -785,13 +844,22 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
         asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+        eval_profile=eval_profile,
+        reference_waveforms=reference_waveforms,
+        prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
+        progress_callback=_build_summary_progress_callback("free_running"),
     )
 
     summary: dict[str, float | str] = {
         "status": "completed",
         "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
         "checkpoint_step": checkpoint_step,
+        "tts_eval_profile": eval_profile,
         "tts_eval_batches": float(tts_batches),
+        "tts_eval_substage": "completed",
+        "tts_eval_substage_event": "done",
+        "tts_eval_elapsed_sec": round(perf_counter() - eval_started_at, 6),
+        "tts_eval_stage_timings_json": json.dumps(summary_stage_timings, sort_keys=True),
         "tts_generated_examples": float(len(all_trimmed_mels)),
         "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
         "teacher_forced_tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
@@ -812,7 +880,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     _persist_eval_summary(eval_summary_path, summary)
     if eval_progress_every_n_batches > 0:
         print(
-            f"[tts_eval] finished completed_batches={tts_batches} "
+            f"[tts_eval] finished profile={eval_profile} completed_batches={tts_batches} "
             f"generated_examples={len(all_trimmed_mels)} artifact_root={artifact_root}",
             flush=True,
         )

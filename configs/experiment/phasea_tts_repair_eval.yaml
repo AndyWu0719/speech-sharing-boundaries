@@ -3,6 +3,7 @@ dry_run: false
 multitask_sampling: alternating
 checkpoint_path: null
 artifact_root: null
+tts_eval_profile: full
 resume_from_checkpoint: true
 eval_batches: 0
 probe_batches: 0
@@ -12,3 +13,4 @@ tts_metric_examples: 0
 tts_artifact_examples: 16
 tts_save_artifacts: true
 tts_waveform_backend: hifigan_v3_ljspeech
+tts_intelligibility_backend: torchaudio_wav2vec2_asr_base_960h

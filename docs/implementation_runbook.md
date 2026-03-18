@@ -29,7 +29,7 @@ Required TTS evaluation dependencies in that env:
 
 The first repaired-TTS eval that uses `tts_waveform_backend=hifigan_v3_ljspeech` will populate the torchaudio checkpoint cache if that vocoder bundle is not already present.
 
-The first external SpeechT5 control eval or U3 eval/train run will populate the Hugging Face cache for:
+The first external SpeechT5 control eval, U3 run, or U4a run will populate the Hugging Face cache for:
 
 - `microsoft/speecht5_tts`
 - `microsoft/speecht5_hifigan`
@@ -63,20 +63,20 @@ Historical stage summaries retained as evidence:
   - `data=libritts_phasea_clean100_holdout_repair_u3`
   - `model=tts_speecht5_external_control`
   - `experiment=phasea_tts_speecht5_control_eval`
-- TTS active repair:
-  - `data=libritts_phasea_clean100_holdout_repair_u3`
-  - `model=tts_speecht5_faithful_u3`
-  - `trainer=phasea_tts_repair`
-  - `experiment=phasea_tts_repair_u3`
+- TTS active baseline:
+  - `data=libritts_phasea_clean100_holdout_repair_u4a`
+  - `model=tts_speecht5_warmstart_u4a`
+  - `trainer=phasea_tts_warmstart`
+  - `experiment=phasea_tts_warmstart_u4a`
 - Unified U0:
   - `data=unified_phasea_clean100_holdout`
   - `model=unified_shared_trunk`
   - `trainer=phasea_unified`
   - `experiment=phasea_unified_shared_trunk`
 
-ASR-only and TTS-only remain required anchor baselines. Unified U0 is now a deferred resume target rather than the current launch priority.
+ASR-only and TTS-only remain required anchor baselines. Unified U0 is now a deferred resume target rather than the current launch priority. U2 and U3 remain available as historical TTS repair evidence, but U4a is now the active TTS mainline.
 
-## U1 TTS Repair Track
+## Historical U1 TTS Repair Track
 
 The next milestone is TTS repair, not canonical Phase B comparison. The repair surface is a separate `tts_only` row:
 
@@ -93,7 +93,7 @@ Promotion gates for the first repaired `tts_only` baseline:
 - `tts_asr_cer <= 0.6`
 - improved `tts_stoi`, `tts_estoi`, and `tts_waveform_pesq` relative to the current `tts_mel` baseline
 
-## U2 TTS Repair Track
+## Historical U2 TTS Repair Track
 
 U1 stays intact as the stable-training reference row. U2 is the next `tts_only` repair row focused on free-running generation control rather than scale:
 
@@ -115,9 +115,9 @@ U2 keeps the practical `100M` to `180M` model-size target and changes generation
 - `trainer.warmup_steps`
 - `trainer.min_learning_rate`
 
-## External SpeechT5 Control And U3
+## External SpeechT5 Control And Historical U3 Evidence
 
-The next TTS-only comparison step adds two SpeechT5-aligned surfaces without touching unified:
+The TTS repair evidence ladder added two SpeechT5-aligned surfaces without touching unified:
 
 - frozen external control eval:
   - `task=tts_only`
@@ -127,7 +127,7 @@ The next TTS-only comparison step adds two SpeechT5-aligned surfaces without tou
   - it is eval-only and runs through `python -m src.evaluate` without `experiment.checkpoint_path`
   - if `experiment.artifact_root` is omitted for checkpointless eval, the runtime now falls back to `outputs/<experiment>_<model>_artifacts`
   - teacher-forced labels are padded to the SpeechT5 reduction-factor boundary before loss computation so odd-length eval items match the HF loss contract
-- trainable small-model U3:
+- historical small-model U3:
   - train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `trainer=phasea_tts_repair`, `experiment=phasea_tts_repair_u3`
   - eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u3`, `model=tts_speecht5_faithful_u3`, `experiment=phasea_tts_repair_u3_eval`
 
@@ -143,17 +143,17 @@ U3 keeps the practical `100M` to `180M` band but reduces the highest-value Speec
 - U3 free-running eval now translates the frame cap into SpeechT5 generate-time length controls before calling HF generate, so the old 20k checkpoint positional-overrun crash class does not survive to post-hoc truncation
 - the spectrogram/vocoder contract switches to `speecht5_tts` plus `speecht5_hifigan`
 
-Interpretation rule for this milestone:
+Interpretation rule preserved from this milestone:
 
 - if the frozen external SpeechT5 control is intelligible on this eval stack while our row still fails free-running intelligibility, reduce architectural drift before inventing more custom TTS variants
 - the external SpeechT5 control remains eval-only and does not participate in training
 
-## U4 Warm-Start Preparation
+## U4 Warm-Start Mainline
 
-The next version after the scratch-style U3 recipe is a pretrained-compatible warm-start row rather than another from-scratch variant:
+The active version after the scratch-style U3 recipe is a pretrained-compatible warm-start row rather than another from-scratch variant:
 
-- train prep: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `trainer=phasea_tts_warmstart`, `experiment=phasea_tts_warmstart_u4a`
-- eval prep: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `experiment=phasea_tts_warmstart_u4a_eval`
+- train: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `trainer=phasea_tts_warmstart`, `experiment=phasea_tts_warmstart_u4a`
+- eval: `task=tts_only`, `data=libritts_phasea_clean100_holdout_repair_u4a`, `model=tts_speecht5_warmstart_u4a`, `experiment=phasea_tts_warmstart_u4a_eval`
 
 U4a design contract:
 
@@ -191,6 +191,18 @@ Current low-risk runtime status for U4a:
   - `data.speecht5_local_files_only` / `data.speecht5_cache_dir`
 - `experiment.eval_summary_path` now writes a running local summary during eval and overwrites it with the final completed summary at the end
 - `experiment.eval_progress_every_n_batches` now emits flushed start / progress / finish lines so long evals are observable in log files instead of looking stalled
+- `experiment.tts_eval_profile=fast|full` now controls post-generation TTS summary cost explicitly:
+  - `fast` keeps staged checkpoint decision metrics and marks summaries/logs as fast-profile runs
+  - `full` preserves the canonical full metric bundle for final reporting
+- full-profile TTS eval now reuses rendered reference waveforms within a single eval run instead of recomputing the same reference side twice for teacher-forced and free-running summaries
+- TTS eval running summaries now persist the current substage and elapsed timing during the heavy post-generation summary phase
+
+Current mainline interpretation:
+
+- external control remains the eval-stack validation anchor
+- U2 and U3 remain evidence about the failure modes of the scratch repair ladder
+- U4a is the validated active TTS baseline
+- the next phase should reuse the U4a chassis for pretrained-compatible unified experiments after ASR-only reconfirm if needed
 
 U4b remains a later, optional conditioned variant:
 
