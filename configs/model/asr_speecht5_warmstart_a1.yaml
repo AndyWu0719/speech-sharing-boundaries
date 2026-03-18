@@ -1,0 +1,11 @@
+name: asr_speecht5_warmstart_a1
+pretrained_model_name_or_path: microsoft/speecht5_asr
+processor_name_or_path: microsoft/speecht5_asr
+local_files_only: true
+cache_dir: null
+freeze_backbone: true
+trainable_modules:
+  - model.speecht5.decoder
+future_unfreeze_modules:
+  - model.speecht5.encoder
+max_generation_length: 256

@@ -7,6 +7,8 @@ Phase A establishes usable single-task anchors and a pretrained-compatible TTS b
 Current checkpoint summary:
 
 - ASR anchor passed the first viable platform gate
+- `asr_ctc` remains the small/fast ASR regression guard
+- `asr_speecht5_warmstart_a1` is now scaffolded as the pretrained-compatible ASR anchor for the next unified phase
 - legacy `unified_shared_trunk` is viable on ASR
 - external SpeechT5 control validates the TTS eval stack and shows non-floor free-running intelligibility
 - U2 showed teacher-forced learning but failed free-running with severe over-generation
@@ -26,6 +28,14 @@ See also:
 - ASR anchor: LibriSpeech `train-clean-100` -> `dev-clean`
 - TTS anchor: LibriTTS `train-clean-100` -> speaker-preserving utterance holdout
 - Role: validate data, trainer, checkpoint, and eval paths for each task independently
+
+### Phase A0.25: Pretrained-Compatible ASR Anchor
+
+- regression guard row: `task=asr_only`, `model=asr_ctc`
+- pretrained-compatible anchor-prep row: `task=asr_only`, `model=asr_speecht5_warmstart_a1`
+- role:
+  - keep `asr_ctc` as the small/fast guardrail
+  - prepare an official SpeechT5-family ASR anchor so the next unified phase does not inherit a backbone-family mismatch against U4a
 
 ### Phase A0.5: TTS Repair Evidence And Pretrained Baseline
 
@@ -92,6 +102,7 @@ See also:
 ## Active Phase A Engineering Surface
 
 - `asr_only`
+- active pretrained-compatible ASR prep `asr_speecht5_warmstart_a1`
 - `tts_only` anchor `tts_mel`
 - eval-only external SpeechT5 control
 - active warm-start U4a `tts_only`

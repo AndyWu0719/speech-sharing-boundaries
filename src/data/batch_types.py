@@ -13,6 +13,11 @@ class ASRBatch:
     audio_lens: Tensor
     text_tokens: Tensor
     text_lens: Tensor
+    texts: list[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.texts is not None and len(self.texts) != int(self.audio.shape[0]):
+            raise ValueError("texts must align with the ASR batch dimension when provided")
 
 
 @dataclass(slots=True)

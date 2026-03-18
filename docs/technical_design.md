@@ -26,6 +26,8 @@ Hydra groups remain:
 ## Unified Mainline Contract
 
 - `asr_only` and `tts_only` are anchor rows for recipe validation and runtime-protected baseline surfaces
+- `asr_ctc` remains the small/fast ASR regression guard
+- `asr_speecht5_warmstart_a1` is the pretrained-compatible ASR anchor-prep row for the next unified phase
 - external SpeechT5 control is the current TTS comparison anchor for validating the eval stack
 - the active TTS engineering baseline is the warm-start row `tts_speecht5_warmstart_u4a`
 - U2 and U3 remain in the repository as evidence-bearing TTS repair rows, not the active mainline
@@ -36,7 +38,8 @@ Hydra groups remain:
 ## Surface Split
 
 - Phase A active engineering surface:
-  - `task=asr_only`, `model=asr_ctc`
+  - `task=asr_only`, `model=asr_ctc` as small/fast regression guard
+  - `task=asr_only`, `model=asr_speecht5_warmstart_a1` as pretrained-compatible anchor prep
   - `task=tts_only`, `model=tts_mel`
   - `task=tts_only`, `model=tts_speecht5_external_control` for eval-only control
   - `task=tts_only`, `model=tts_speecht5_warmstart_u4a` for active warm-start training and staged eval
@@ -86,6 +89,15 @@ Hydra groups remain:
 - all official train / evaluate / probe runs should use conda env `unified-asr-tts` unless explicitly overridden
 - Hydra config composition is mandatory for train / evaluate / probe entrypoints
 - staged unified runs must preserve `40k`, `80k`, and `120k` checkpoints if later checkpoint comparison is required
+
+## ASR Warm-Start Direction
+
+- keep `asr_ctc` intact for fast regression checks
+- add `asr_speecht5_warmstart_a1` as the new pretrained-compatible ASR anchor-prep row
+- initialize from the official Hugging Face checkpoint `microsoft/speecht5_asr`
+- use `SpeechT5Processor` semantics for audio feature extraction and text labels
+- keep the row inside the existing `task=asr_only` train/evaluate entrypoints
+- use a conservative freeze-first control surface before any broader ASR sweep
 
 ## Evaluation
 

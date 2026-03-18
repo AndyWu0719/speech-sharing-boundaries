@@ -35,6 +35,10 @@ The first external SpeechT5 control eval, U3 run, or U4a run will populate the H
 - `microsoft/speecht5_hifigan`
 - `microsoft/wavlm-base-plus-sv`
 
+The A1 ASR warm-start row uses the official SpeechT5 ASR asset:
+
+- `microsoft/speecht5_asr`
+
 ## Active Source Of Truth
 
 - [README.md](../README.md)
@@ -54,6 +58,11 @@ Historical stage summaries retained as evidence:
   - `model=asr_ctc`
   - `trainer=phasea_asr`
   - `experiment=phasea_asr_baseline`
+- ASR pretrained-compatible anchor prep:
+  - `data=librispeech_phasea_clean100_devclean`
+  - `model=asr_speecht5_warmstart_a1`
+  - `trainer=phasea_asr_warmstart`
+  - `experiment=phasea_asr_warmstart_a1`
 - TTS anchor:
   - `data=libritts_phasea_clean100_holdout`
   - `model=tts_mel`
@@ -74,7 +83,31 @@ Historical stage summaries retained as evidence:
   - `trainer=phasea_unified`
   - `experiment=phasea_unified_shared_trunk`
 
-ASR-only and TTS-only remain required anchor baselines. Unified U0 is now a deferred resume target rather than the current launch priority. U2 and U3 remain available as historical TTS repair evidence, but U4a is now the active TTS mainline.
+ASR-only and TTS-only remain required anchor baselines. `asr_ctc` remains the small/fast ASR regression guard. `asr_speecht5_warmstart_a1` is the new pretrained-compatible ASR anchor-prep row. Unified U0 is now a deferred resume target rather than the current launch priority. U2 and U3 remain available as historical TTS repair evidence, but U4a is now the active TTS mainline.
+
+## ASR Warm-Start A1
+
+The next ASR-side architecture step keeps `asr_ctc` intact and adds a pretrained-compatible warm-start row:
+
+- train prep: `task=asr_only`, `data=librispeech_phasea_clean100_devclean`, `model=asr_speecht5_warmstart_a1`, `trainer=phasea_asr_warmstart`, `experiment=phasea_asr_warmstart_a1`
+- eval prep: `task=asr_only`, `data=librispeech_phasea_clean100_devclean`, `model=asr_speecht5_warmstart_a1`, `experiment=phasea_asr_warmstart_a1_eval`
+
+A1 contract:
+
+- initialize from `microsoft/speecht5_asr`
+- use `SpeechT5Processor` semantics for raw waveform inputs and text targets
+- honor `model.pretrained_model_name_or_path`, `model.processor_name_or_path`, `model.local_files_only`, and `model.cache_dir`
+- stay checkpoint-backed on the current ASR eval surface; this batch does not add checkpointless ASR eval
+- keep freeze-first control through:
+  - `model.freeze_backbone`
+  - `model.trainable_modules`
+  - `model.future_unfreeze_modules`
+- current A1 default limited-finetune slice is `model.speecht5.decoder`; later partial unfreeze starts with `model.speecht5.encoder`
+
+Interpretation rule:
+
+- `asr_ctc` is still the small/fast regression guard
+- A1 is the pretrained-compatible ASR anchor for later unified reuse, not a replacement for every existing ASR debug path
 
 ## Historical U1 TTS Repair Track
 

@@ -11,6 +11,11 @@ class ModelSpec:
 
 MODEL_SPECS = {
     "asr_ctc": ModelSpec("asr_ctc", "asr_only", "Speech encoder + content stack + CTC head."),
+    "asr_speecht5_warmstart_a1": ModelSpec(
+        "asr_speecht5_warmstart_a1",
+        "asr_only",
+        "A1 warm-start SpeechT5 ASR anchor with official processor semantics and freeze-first fine-tuning.",
+    ),
     "tts_mel": ModelSpec("tts_mel", "tts_only", "Text-to-mel decoder scaffold."),
     "tts_speecht5_repair": ModelSpec(
         "tts_speecht5_repair",

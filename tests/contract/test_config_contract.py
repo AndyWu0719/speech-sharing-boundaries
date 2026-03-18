@@ -91,6 +91,30 @@ def test_asr_baseline_leaves_compose_with_asr_task() -> None:
     assert cfg.model.name == "asr_ctc"
 
 
+def test_asr_speecht5_warmstart_a1_leaves_compose_with_asr_task() -> None:
+    cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_clean100_devclean",
+        "model=asr_speecht5_warmstart_a1",
+        "trainer=phasea_asr_warmstart",
+        "experiment=phasea_asr_warmstart_a1_eval",
+    )
+
+    assert cfg.data.dataset_name == "librispeech_phasea_clean100_devclean"
+    assert cfg.model.name == "asr_speecht5_warmstart_a1"
+    assert cfg.model.pretrained_model_name_or_path == "microsoft/speecht5_asr"
+    assert cfg.model.processor_name_or_path == "microsoft/speecht5_asr"
+    assert cfg.model.local_files_only is True
+    assert cfg.model.cache_dir in (None, "null")
+    assert cfg.model.freeze_backbone is True
+    assert list(cfg.model.trainable_modules) == ["model.speecht5.decoder"]
+    assert list(cfg.model.future_unfreeze_modules) == ["model.speecht5.encoder"]
+    assert cfg.trainer.learning_rate == pytest.approx(1.0e-4)
+    assert cfg.experiment.name == "phasea_asr_warmstart_a1_eval"
+    assert get_model_spec("asr_speecht5_warmstart_a1").family == "asr_only"
+    assert get_model_spec("asr_speecht5_warmstart_a1").supports_checkpointless_evaluate is False
+
+
 def test_tts_baseline_leaves_compose_with_tts_task() -> None:
     cfg = compose_config("task=tts_only", "data=libritts", "model=tts_mel")
 

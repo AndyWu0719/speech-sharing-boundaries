@@ -19,6 +19,7 @@ from src.evaluation.asr_metrics import (
     save_decode_samples,
 )
 from src.models.baselines.asr_ctc import ASRCTCModel
+from src.models.baselines.asr_speecht5_warmstart_a1 import ASRSpeechT5WarmstartA1Model
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -41,6 +42,7 @@ def _move_asr_batch(batch, device: torch.device):
         audio_lens=batch.audio_lens.to(device),
         text_tokens=batch.text_tokens.to(device),
         text_lens=batch.text_lens.to(device),
+        texts=batch.texts,
     )
 
 
@@ -101,24 +103,40 @@ class ASRTask:
             collate_fn=lambda items: collate_asr_with_metadata(items, self.tokenizer),
         )
 
-    def build_model(self) -> ASRCTCModel:
-        return ASRCTCModel(
-            vocab_size=self.tokenizer.vocab_size,
-            sample_rate_hz=int(self.cfg.data.sample_rate_hz),
-            n_fft=int(self.cfg.data.n_fft),
-            hop_length=int(self.cfg.data.hop_length),
-            win_length=int(self.cfg.data.win_length),
-            n_mels=int(self.cfg.model.n_mels),
-            hidden_dim=int(self.cfg.model.hidden_dim),
-            encoder_layers=int(self.cfg.model.encoder_layers),
-        )
+    def build_model(self) -> torch.nn.Module:
+        model_name = str(self.cfg.model.name)
+        if model_name == "asr_ctc":
+            return ASRCTCModel(
+                vocab_size=self.tokenizer.vocab_size,
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+                n_fft=int(self.cfg.data.n_fft),
+                hop_length=int(self.cfg.data.hop_length),
+                win_length=int(self.cfg.data.win_length),
+                n_mels=int(self.cfg.model.n_mels),
+                hidden_dim=int(self.cfg.model.hidden_dim),
+                encoder_layers=int(self.cfg.model.encoder_layers),
+            )
+        if model_name == "asr_speecht5_warmstart_a1":
+            cache_dir = self.cfg.model.get("cache_dir")
+            return ASRSpeechT5WarmstartA1Model(
+                pretrained_model_name_or_path=str(self.cfg.model.pretrained_model_name_or_path),
+                processor_name_or_path=str(self.cfg.model.processor_name_or_path),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
+                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                max_generation_length=int(self.cfg.model.max_generation_length),
+            )
+        raise ValueError(f"Unsupported ASR model: {model_name}")
 
     def _flatten_targets(self, text_tokens: torch.Tensor, text_lens: torch.Tensor) -> torch.Tensor:
         return torch.cat([text_tokens[index, : text_lens[index]] for index in range(text_tokens.shape[0])], dim=0)
 
     def _checkpoint_payload(
         self,
-        model: ASRCTCModel,
+        model: torch.nn.Module,
         optimizer: AdamW,
         completed_steps: int,
         last_loss: float,
@@ -135,7 +153,7 @@ class ASRTask:
 
     def _maybe_save_checkpoint(
         self,
-        model: ASRCTCModel,
+        model: torch.nn.Module,
         optimizer: AdamW,
         completed_steps: int,
         last_loss: float,
@@ -149,7 +167,7 @@ class ASRTask:
 
     def _maybe_load_checkpoint(
         self,
-        model: ASRCTCModel,
+        model: torch.nn.Module,
         optimizer: AdamW,
         device: torch.device,
     ) -> int:
@@ -188,15 +206,22 @@ class ASRTask:
         ctc_loss = torch.nn.CTCLoss(blank=self.tokenizer.token_to_id["<pad>"], zero_infinity=True)
 
         last_loss = 0.0
+        train_loss_source = "native_model_loss" if getattr(model, "uses_native_train_loss", False) else "ctc_loss"
         completed_steps = resumed_steps
         for step_index, batch in zip(range(max_steps), cycle(self.build_dataloader()), strict=False):
             completed_steps = resumed_steps + step_index + 1
             batch = _move_asr_batch(batch, device)
             optimizer.zero_grad()
-            output = model(batch.audio, batch.audio_lens)
-            log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
-            targets = self._flatten_targets(batch.text_tokens, batch.text_lens)
-            loss = ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens)
+            if getattr(model, "uses_native_train_loss", False):
+                output = model(audio=batch.audio, audio_lens=batch.audio_lens, texts=batch.texts)
+                loss = output["loss"]
+                train_loss_source = "native_model_loss"
+            else:
+                output = model(batch.audio, batch.audio_lens)
+                log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
+                targets = self._flatten_targets(batch.text_tokens, batch.text_lens)
+                loss = ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens)
+                train_loss_source = "ctc_loss"
             loss.backward()
             optimizer.step()
             last_loss = float(loss.item())
@@ -213,6 +238,7 @@ class ASRTask:
         return {
             "completed_steps": float(completed_steps),
             "last_loss": last_loss,
+            "train_loss_source": train_loss_source,
             "checkpoint_saved": float(checkpoint_path is not None),
             "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
         }
@@ -221,7 +247,7 @@ class ASRTask:
 def load_asr_checkpoint(
     cfg: DictConfig,
     device: torch.device | None = None,
-) -> tuple[ASRTask, ASRCTCModel, dict[str, object]]:
+) -> tuple[ASRTask, torch.nn.Module, dict[str, object]]:
     checkpoint_path = resolve_asr_checkpoint_path(cfg)
     if checkpoint_path is None:
         raise ValueError("ASR evaluation requires experiment.checkpoint_path")
@@ -249,6 +275,70 @@ def run_asr_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     device = _resolve_device()
     task, model, checkpoint = load_asr_checkpoint(cfg, device=device)
     model.eval()
+    if getattr(model, "uses_generate_transcription", False):
+        asr_loss_total = 0.0
+        asr_batches = 0
+        beam_size = int(cfg.experiment.get("asr_beam_size", 4))
+        decode_limit = int(cfg.experiment.get("asr_decode_examples", 8))
+        artifact_root = _resolve_artifact_root(cfg, checkpoint_path)
+        utterance_ids: list[str] = []
+        references: list[str] = []
+        greedy_hypotheses: list[str] = []
+        beam_hypotheses: list[str] = []
+
+        with torch.no_grad():
+            for collated in _limit_batches(task.build_eval_dataloader(), max_batches=int(cfg.experiment.get("eval_batches", 1))):
+                assert isinstance(collated, ASRCollatorOutput)
+                batch = _move_asr_batch(collated.batch, device)
+                output = model(audio=batch.audio, audio_lens=batch.audio_lens, texts=batch.texts)
+                greedy_output = model.generate(audio=batch.audio, audio_lens=batch.audio_lens, num_beams=1)
+                beam_output = model.generate(audio=batch.audio, audio_lens=batch.audio_lens, num_beams=beam_size)
+                if batch.texts is None:
+                    raise ValueError("SpeechT5 ASR evaluation requires raw texts from ASRCollator")
+                utterance_ids.extend(collated.metadata.utterance_id)
+                references.extend(batch.texts)
+                greedy_hypotheses.extend([str(item).strip() for item in greedy_output["hypotheses"]])
+                beam_hypotheses.extend([str(item).strip() for item in beam_output["hypotheses"]])
+                asr_loss_total += float(output["loss"].item())
+                asr_batches += 1
+
+        greedy_non_empty_rate = (
+            0.0 if not greedy_hypotheses else sum(1 for text in greedy_hypotheses if text != "") / len(greedy_hypotheses)
+        )
+        beam_non_empty_rate = (
+            0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
+        )
+        greedy_wer = compute_wer(references, greedy_hypotheses)
+        greedy_cer = compute_cer(references, greedy_hypotheses)
+        beam_wer = compute_wer(references, beam_hypotheses)
+        beam_cer = compute_cer(references, beam_hypotheses)
+        decode_sample_count = save_decode_samples(
+            artifact_root=artifact_root,
+            utterance_ids=utterance_ids,
+            references=references,
+            greedy_hypotheses=greedy_hypotheses,
+            beam_hypotheses=beam_hypotheses,
+            limit=decode_limit,
+        )
+        return {
+            "status": "completed",
+            "checkpoint_path": str(checkpoint_path),
+            "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
+            "asr_backend": "speecht5_seq2seq",
+            "asr_eval_batches": float(asr_batches),
+            "asr_seq2seq_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
+            "asr_greedy_non_empty_rate": greedy_non_empty_rate,
+            "asr_beam_non_empty_rate": beam_non_empty_rate,
+            "asr_wer": greedy_wer,
+            "asr_cer": greedy_cer,
+            "asr_greedy_wer": greedy_wer,
+            "asr_greedy_cer": greedy_cer,
+            "asr_beam_wer": beam_wer,
+            "asr_beam_cer": beam_cer,
+            "asr_decode_sample_count": float(decode_sample_count),
+            "asr_decode_sample_path": str(artifact_root / "decode_samples.json"),
+        }
+
     ctc_loss = torch.nn.CTCLoss(blank=task.tokenizer.token_to_id["<pad>"], zero_infinity=True)
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
     beam_size = int(cfg.experiment.get("asr_beam_size", 4))

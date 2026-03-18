@@ -46,7 +46,13 @@ def collate_asr_with_metadata(items: list[object], tokenizer: GraphemeTokenizer)
         speaker_id=torch.tensor([item.speaker_id for item in sorted_items], dtype=torch.long),
         utterance_id=[item.utterance_id for item in sorted_items],
     )
-    batch = ASRBatch(audio=audio, audio_lens=audio_lens, text_tokens=text_tokens.long(), text_lens=text_lens)
+    batch = ASRBatch(
+        audio=audio,
+        audio_lens=audio_lens,
+        text_tokens=text_tokens.long(),
+        text_lens=text_lens,
+        texts=[item.text for item in sorted_items],
+    )
     return ASRCollatorOutput(batch=batch, metadata=metadata)
 
 

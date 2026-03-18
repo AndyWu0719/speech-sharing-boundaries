@@ -6,7 +6,8 @@ Current status: the canonical Phase B matrix remains implemented but deferred. T
 
 | Task Surface | Model Leaf | Status | Role |
 | --- | --- | --- | --- |
-| `asr_only` | `asr_ctc` | active | ASR anchor baseline and runtime-protected surface |
+| `asr_only` | `asr_ctc` | active-guard | ASR anchor baseline and small/fast regression guard |
+| `asr_only` | `asr_speecht5_warmstart_a1` | active-prep | pretrained-compatible ASR anchor-prep row for the next unified phase |
 | `tts_only` | `tts_mel` | frozen-anchor | legacy TTS anchor baseline |
 | `tts_only` | `tts_speecht5_external_control` | active-control | eval-only SpeechT5 control that validates the TTS eval stack |
 | `tts_only` | `tts_speecht5_repair_u2` | historical-evidence | teacher-forced improvement with free-running over-generation; preserved for failure analysis |

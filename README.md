@@ -5,6 +5,8 @@ This repository studies unified ASR/TTS under a factorized information-sharing h
 Current checkpoint:
 
 - ASR anchor is viable enough to keep moving
+- `asr_ctc` remains the small/fast ASR regression guard
+- `asr_speecht5_warmstart_a1` is scaffolded as the pretrained-compatible ASR anchor for the next unified phase
 - external SpeechT5 control validates the current TTS eval stack and shows non-floor free-running intelligibility
 - U2 learned teacher-forced reconstruction but still failed free-running with severe over-generation
 - U3 scratch SpeechT5-faithful repair is preserved as no-go evidence, not the active mainline
@@ -28,7 +30,8 @@ Stage summaries retained as historical evidence, not primary source-of-truth:
 ## Active Mainline
 
 - Active rows today:
-  - `asr_only`
+  - `asr_only` regression guard `asr_ctc`
+  - `asr_only` pretrained-compatible anchor prep `asr_speecht5_warmstart_a1`
   - `tts_only` anchor `tts_mel`
   - eval-only external control `tts_speecht5_external_control`
   - warm-start TTS baseline `tts_speecht5_warmstart_u4a`

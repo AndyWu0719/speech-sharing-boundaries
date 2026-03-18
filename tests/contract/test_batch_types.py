@@ -12,6 +12,7 @@ def test_asr_batch_field_contract_is_frozen() -> None:
         "audio_lens",
         "text_tokens",
         "text_lens",
+        "texts",
     ]
 
 
@@ -22,6 +23,7 @@ def test_tts_batch_field_contract_is_frozen() -> None:
         "mel",
         "mel_lens",
         "speaker_id",
+        "texts",
         "ref_audio",
         "ref_audio_lens",
         "ref_mel",
