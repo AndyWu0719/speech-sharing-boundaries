@@ -228,6 +228,78 @@ def test_tts_task_reuses_dataset_instance_across_epochs_when_enabled(monkeypatch
     assert len(created) == 1
 
 
+def test_tts_task_dataset_reuse_preserves_real_dataset_semantics(tmp_path: Path) -> None:
+    corpus_root = _build_u4_libritts_fixture(tmp_path / "libritts")
+    reuse_cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_u4a",
+        f"data.dataset_root={corpus_root}",
+        "data.reuse_dataset_instance_across_epochs=true",
+    )
+    no_reuse_cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_u4a",
+        f"data.dataset_root={corpus_root}",
+        "data.reuse_dataset_instance_across_epochs=false",
+    )
+
+    reuse_dataset = TTSTask(reuse_cfg).build_dataset()
+    no_reuse_dataset = TTSTask(no_reuse_cfg).build_dataset()
+
+    reuse_items = [(item.utterance_id, item.text, item.speaker_id) for item in reuse_dataset]
+    no_reuse_items = [(item.utterance_id, item.text, item.speaker_id) for item in no_reuse_dataset]
+
+    assert reuse_items == no_reuse_items
+
+
+def test_tts_task_worker_only_dataloader_tuning_is_omitted_when_num_workers_zero(tmp_path: Path) -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_u4a",
+        f"data.dataset_root={tmp_path / 'libritts'}",
+        "data.num_workers=0",
+        "data.persistent_workers=true",
+        "data.prefetch_factor=8",
+    )
+
+    kwargs = TTSTask(cfg)._build_dataloader_kwargs(
+        shuffle=True,
+        collate_fn=lambda items: items,
+    )
+
+    assert kwargs["num_workers"] == 0
+    assert "persistent_workers" not in kwargs
+    assert "prefetch_factor" not in kwargs
+
+
+def test_tts_task_rejects_non_positive_prefetch_factor_when_workers_enabled(tmp_path: Path) -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u4a",
+        "model=tts_speecht5_warmstart_u4a",
+        "trainer=phasea_tts_warmstart",
+        "experiment=phasea_tts_warmstart_u4a",
+        f"data.dataset_root={tmp_path / 'libritts'}",
+        "data.num_workers=2",
+        "data.prefetch_factor=0",
+    )
+
+    with pytest.raises(ValueError, match="prefetch_factor must be positive"):
+        TTSTask(cfg)._build_dataloader_kwargs(
+            shuffle=True,
+            collate_fn=lambda items: items,
+        )
+
+
 def test_tts_warmstart_u4a_one_step_train_smoke_uses_native_loss_and_updates_parameters(monkeypatch, tmp_path: Path) -> None:
     corpus_root = _build_u4_libritts_fixture(tmp_path / "libritts")
     cfg = compose_config(

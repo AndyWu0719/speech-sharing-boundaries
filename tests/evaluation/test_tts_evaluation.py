@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import torch
@@ -57,6 +58,7 @@ def test_run_tts_evaluation_emits_intelligibility_and_quality_metrics(monkeypatc
         "task=tts_only",
         "data=libritts",
         "model=tts_mel",
+        "experiment=phasea_eval",
         "runtime=single_gpu",
         "logging.mode=disabled",
         "data.batch_size=2",
@@ -319,6 +321,75 @@ def test_run_tts_faithful_u3_evaluation_reports_teacher_forced_and_free_running_
     assert summary["teacher_forced_tts_asr_wer"] < summary["free_running_tts_asr_wer"]
     assert summary["teacher_forced_tts_waveform_backend"] == "speecht5_hifigan"
     assert summary["free_running_tts_waveform_backend"] == "speecht5_hifigan"
+
+
+def test_run_tts_evaluation_persists_running_summary_and_logs_progress(monkeypatch, tmp_path: Path, capsys) -> None:
+    corpus_root = _build_tiny_libritts(tmp_path / "libritts")
+    checkpoint_path = tmp_path / "tts_eval.pt"
+    artifact_root = tmp_path / "tts_artifacts"
+    summary_path = tmp_path / "tts_eval_summary.json"
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts",
+        "model=tts_mel",
+        "experiment=phasea_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.batch_size=1",
+        "data.num_workers=0",
+        f"data.dataset_root={corpus_root}",
+        "data.split=train-clean-100",
+        "experiment.eval_batches=2",
+        "+experiment.eval_progress_every_n_batches=1",
+        f"+experiment.eval_summary_path={summary_path}",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        f"experiment.artifact_root={artifact_root}",
+    )
+
+    task = TTSTask(cfg)
+    model = task.build_model()
+    torch.save(
+        {
+            "task_name": str(cfg.task.name),
+            "model_name": str(cfg.model.name),
+            "completed_steps": 3,
+            "last_loss": 0.5,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": {},
+        },
+        checkpoint_path,
+    )
+
+    running_snapshots: list[dict[str, object]] = []
+
+    monkeypatch.setattr("src.tasks.tts_task.save_tts_artifacts", lambda **kwargs: 0)
+
+    def fake_summarize(**kwargs):
+        del kwargs
+        running_snapshots.append(json.loads(summary_path.read_text()))
+        return {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 1.0,
+            "tts_asr_cer": 1.0,
+        }
+
+    monkeypatch.setattr("src.tasks.tts_task.summarize_generated_tts_outputs", fake_summarize)
+
+    summary = run_tts_evaluation(cfg)
+    output = capsys.readouterr().out
+    persisted = json.loads(summary_path.read_text())
+
+    assert running_snapshots
+    assert running_snapshots[-1]["status"] == "running"
+    assert running_snapshots[-1]["tts_eval_batches"] == 2.0
+    assert running_snapshots[-1]["tts_generated_examples"] == 2.0
+    assert "[tts_eval] starting" in output
+    assert "[tts_eval] completed_batches=1" in output
+    assert "[tts_eval] completed_batches=2" in output
+    assert "[tts_eval] finished completed_batches=2" in output
+    assert summary["status"] == "completed"
+    assert persisted["status"] == "completed"
+    assert persisted["tts_eval_batches"] == 2.0
 
 
 def test_evaluate_run_reaches_checkpoint_backed_tts_only_eval(monkeypatch, tmp_path: Path) -> None:

@@ -82,6 +82,14 @@ def _limit_batches(dataloader: DataLoader, max_batches: int):
             return
 
 
+def _persist_eval_summary(summary_path: object, summary: dict[str, float | str]) -> None:
+    if summary_path in (None, "", "null"):
+        return
+    resolved_path = Path(str(summary_path))
+    resolved_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_path.write_text(json.dumps(summary, indent=2, sort_keys=True))
+
+
 class TTSTask:
     def __init__(self, cfg: DictConfig) -> None:
         self.cfg = cfg
@@ -160,9 +168,14 @@ class TTSTask:
         return dataset
 
     def _build_dataloader_kwargs(self, *, shuffle: bool, collate_fn, generator: torch.Generator | None = None) -> dict[str, object]:
+        batch_size = int(self.cfg.data.batch_size)
         num_workers = int(self.cfg.data.num_workers)
+        if batch_size <= 0:
+            raise ValueError(f"TTS data.batch_size must be positive, received {batch_size}")
+        if num_workers < 0:
+            raise ValueError(f"TTS data.num_workers must be non-negative, received {num_workers}")
         kwargs: dict[str, object] = {
-            "batch_size": int(self.cfg.data.batch_size),
+            "batch_size": batch_size,
             "shuffle": shuffle,
             "num_workers": num_workers,
             "collate_fn": collate_fn,
@@ -176,7 +189,12 @@ class TTSTask:
                 kwargs["persistent_workers"] = bool(self.cfg.data.get("persistent_workers", False))
             prefetch_factor = self.cfg.data.get("prefetch_factor")
             if prefetch_factor not in (None, "", "null"):
-                kwargs["prefetch_factor"] = int(prefetch_factor)
+                resolved_prefetch_factor = int(prefetch_factor)
+                if resolved_prefetch_factor <= 0:
+                    raise ValueError(
+                        f"TTS data.prefetch_factor must be positive when num_workers > 0, received {resolved_prefetch_factor}"
+                    )
+                kwargs["prefetch_factor"] = resolved_prefetch_factor
         return kwargs
 
     def build_dataloader(self, epoch: int = 0) -> DataLoader:
@@ -660,6 +678,26 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
     eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
     eval_summary_path = cfg.experiment.get("eval_summary_path")
+    if eval_progress_every_n_batches < 0:
+        raise ValueError(
+            f"experiment.eval_progress_every_n_batches must be non-negative, received {eval_progress_every_n_batches}"
+        )
+
+    checkpoint_step = float(checkpoint.get("completed_steps", 0))
+    _persist_eval_summary(
+        eval_summary_path,
+        {
+            "status": "running",
+            "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+            "checkpoint_step": checkpoint_step,
+            "tts_eval_batches": 0.0,
+            "tts_generated_examples": 0.0,
+            "tts_artifact_root": str(artifact_root),
+        },
+    )
+    if eval_progress_every_n_batches > 0:
+        target_batches = "all" if max_eval_batches <= 0 else str(max_eval_batches)
+        print(f"[tts_eval] starting target_batches={target_batches} artifact_root={artifact_root}", flush=True)
 
     tts_mel_total = 0.0
     tts_batches = 0
@@ -690,10 +728,22 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             predicted_lens.append(generated_lens)
             reference_lens.append(reference_len_batch)
             tts_batches += 1
+            _persist_eval_summary(
+                eval_summary_path,
+                {
+                    "status": "running",
+                    "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+                    "checkpoint_step": checkpoint_step,
+                    "tts_eval_batches": float(tts_batches),
+                    "tts_generated_examples": float(len(all_trimmed_mels)),
+                    "tts_artifact_root": str(artifact_root),
+                },
+            )
             if eval_progress_every_n_batches > 0 and tts_batches % eval_progress_every_n_batches == 0:
                 print(
                     f"[tts_eval] completed_batches={tts_batches} "
-                    f"generated_examples={len(all_trimmed_mels)} artifact_root={artifact_root}"
+                    f"generated_examples={len(all_trimmed_mels)} artifact_root={artifact_root}",
+                    flush=True,
                 )
 
     predicted_stack = torch.cat(predicted_lens, dim=0) if predicted_lens else torch.zeros(0, dtype=torch.long)
@@ -741,8 +791,9 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     summary: dict[str, float | str] = {
         "status": "completed",
         "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
-        "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
+        "checkpoint_step": checkpoint_step,
         "tts_eval_batches": float(tts_batches),
+        "tts_generated_examples": float(len(all_trimmed_mels)),
         "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
         "teacher_forced_tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
         "tts_finite_output_rate": compute_finite_output_rate(all_trimmed_mels),
@@ -759,8 +810,11 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     summary.update({key: value for key, value in prefix_tts_summary_keys(teacher_forced_summary, "teacher_forced").items() if isinstance(value, (float, str))})
     summary.update({key: value for key, value in prefix_tts_summary_keys(generated_summary, "free_running").items() if isinstance(value, (float, str))})
     summary.update({key: value for key, value in generated_summary.items() if isinstance(value, (float, str))})
-    if eval_summary_path not in (None, "", "null"):
-        summary_path = Path(str(eval_summary_path))
-        summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True))
+    _persist_eval_summary(eval_summary_path, summary)
+    if eval_progress_every_n_batches > 0:
+        print(
+            f"[tts_eval] finished completed_batches={tts_batches} "
+            f"generated_examples={len(all_trimmed_mels)} artifact_root={artifact_root}",
+            flush=True,
+        )
     return summary

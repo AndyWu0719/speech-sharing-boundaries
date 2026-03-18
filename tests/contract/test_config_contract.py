@@ -244,6 +244,9 @@ def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
     assert cfg.data.reference_mode == "none"
     assert cfg.data.speaker_id_mode == "stable_corpus_id"
     assert cfg.data.reuse_dataset_instance_across_epochs is True
+    assert cfg.data.pin_memory is True
+    assert cfg.data.persistent_workers is True
+    assert cfg.data.prefetch_factor == 4
     assert cfg.data.mel_cache_dir in (None, "null")
     assert cfg.data.speaker_embedding_cache_dir in (None, "null")
     assert cfg.model.name == "tts_speecht5_warmstart_u4a"
@@ -253,6 +256,7 @@ def test_tts_speecht5_warmstart_u4a_leaves_compose_with_tts_task() -> None:
     assert list(cfg.model.trainable_modules)
     assert list(cfg.model.future_unfreeze_modules)
     assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+    assert cfg.experiment.eval_progress_every_n_batches == 25
     assert cfg.experiment.eval_summary_path in (None, "null")
     assert get_model_spec("tts_speecht5_warmstart_u4a").supports_checkpointless_evaluate is True
 

@@ -179,6 +179,18 @@ Acceleration-prep contract for U4a:
   - `experiment.eval_progress_every_n_batches`
   - `experiment.eval_summary_path`
 
+Current low-risk runtime status for U4a:
+
+- dataset reuse across epochs is real inside a `TTSTask` instance; it reuses the scanned `LibriTTSDataset` object without changing dataset contents
+- DataLoader worker-only tuning stays semantics-preserving:
+  - `persistent_workers` and `prefetch_factor` are only applied when `data.num_workers > 0`
+  - non-positive `data.prefetch_factor` now fails early with a clear error instead of leaking into runtime
+- the SpeechT5 offline/cache contract is aligned across model and data paths:
+  - `model.local_files_only` / `model.cache_dir`
+  - `data.speecht5_local_files_only` / `data.speecht5_cache_dir`
+- `experiment.eval_summary_path` now writes a running local summary during eval and overwrites it with the final completed summary at the end
+- `experiment.eval_progress_every_n_batches` now emits flushed start / progress / finish lines so long evals are observable in log files instead of looking stalled
+
 U4b remains a later, optional conditioned variant:
 
 - keep the same warm-start SpeechT5 backbone
