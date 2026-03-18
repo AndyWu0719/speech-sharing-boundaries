@@ -241,3 +241,117 @@ def test_asr_speecht5_warmstart_a1_one_step_train_and_eval_smoke(monkeypatch, tm
     assert eval_summary["asr_greedy_wer"] == 0.0
     assert eval_summary["asr_beam_wer"] == 0.0
     assert (artifact_root / "decode_samples.json").exists()
+
+
+def test_asr_speecht5_warmstart_a1_writes_readout_checkpoint_at_matched_step(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    corpus_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    checkpoint_path = tmp_path / "asr_a1_step1.pt"
+    readout_path = tmp_path / "asr_a1_step1_step1.pt"
+    train_cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_clean100_devclean",
+        "model=asr_speecht5_warmstart_a1",
+        "trainer=phasea_asr_warmstart",
+        "experiment=phasea_asr_warmstart_a1",
+        f"data.dataset_root={corpus_root}",
+        f"data.eval_dataset_root={corpus_root}",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        "experiment.readout_steps=[1]",
+    )
+
+    from src.models.baselines import asr_speecht5_warmstart_a1 as warmstart_module
+
+    monkeypatch.setattr(
+        warmstart_module,
+        "_load_a1_speecht5_processor",
+        lambda *args, **kwargs: FakeSpeechT5Processor(),
+    )
+    monkeypatch.setattr(
+        warmstart_module,
+        "_load_a1_speecht5_model",
+        lambda *args, **kwargs: FakeSpeechT5ForSpeechToText(),
+    )
+
+    train_summary = ASRTask(train_cfg).run_train(max_steps=1)
+
+    assert checkpoint_path.exists()
+    assert readout_path.exists()
+    assert train_summary["readout_checkpoint_count"] == 1.0
+    assert str(readout_path) in str(train_summary["readout_checkpoint_paths"])
+
+
+def test_asr_speecht5_warmstart_a1_does_not_write_readout_checkpoint_without_checkpoint_path(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    corpus_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    train_cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_clean100_devclean",
+        "model=asr_speecht5_warmstart_a1",
+        "trainer=phasea_asr_warmstart",
+        "experiment=phasea_asr_warmstart_a1",
+        f"data.dataset_root={corpus_root}",
+        f"data.eval_dataset_root={corpus_root}",
+        "experiment.readout_steps=[1]",
+    )
+
+    from src.models.baselines import asr_speecht5_warmstart_a1 as warmstart_module
+
+    monkeypatch.setattr(
+        warmstart_module,
+        "_load_a1_speecht5_processor",
+        lambda *args, **kwargs: FakeSpeechT5Processor(),
+    )
+    monkeypatch.setattr(
+        warmstart_module,
+        "_load_a1_speecht5_model",
+        lambda *args, **kwargs: FakeSpeechT5ForSpeechToText(),
+    )
+
+    train_summary = ASRTask(train_cfg).run_train(max_steps=1)
+
+    assert train_summary["checkpoint_saved"] == 0.0
+    assert train_summary["readout_checkpoint_count"] == 0.0
+
+
+def test_asr_speecht5_warmstart_a1_does_not_write_unmatched_readout_checkpoint(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    corpus_root = _build_tiny_librispeech(tmp_path / "librispeech")
+    checkpoint_path = tmp_path / "asr_a1_step1.pt"
+    readout_path = tmp_path / "asr_a1_step1_step2.pt"
+    train_cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_clean100_devclean",
+        "model=asr_speecht5_warmstart_a1",
+        "trainer=phasea_asr_warmstart",
+        "experiment=phasea_asr_warmstart_a1",
+        f"data.dataset_root={corpus_root}",
+        f"data.eval_dataset_root={corpus_root}",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        "experiment.readout_steps=[2]",
+    )
+
+    from src.models.baselines import asr_speecht5_warmstart_a1 as warmstart_module
+
+    monkeypatch.setattr(
+        warmstart_module,
+        "_load_a1_speecht5_processor",
+        lambda *args, **kwargs: FakeSpeechT5Processor(),
+    )
+    monkeypatch.setattr(
+        warmstart_module,
+        "_load_a1_speecht5_model",
+        lambda *args, **kwargs: FakeSpeechT5ForSpeechToText(),
+    )
+
+    train_summary = ASRTask(train_cfg).run_train(max_steps=1)
+
+    assert checkpoint_path.exists()
+    assert not readout_path.exists()
+    assert train_summary["readout_checkpoint_count"] == 0.0

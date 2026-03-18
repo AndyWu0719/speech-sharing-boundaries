@@ -103,6 +103,7 @@ A1 contract:
   - `model.trainable_modules`
   - `model.future_unfreeze_modules`
 - current A1 default limited-finetune slice is `model.speecht5.decoder`; later partial unfreeze starts with `model.speecht5.encoder`
+- ASR now preserves additive staged readout checkpoints at configured `experiment.readout_steps` as `<checkpoint_stem>_step<step>.pt` when `experiment.checkpoint_path` is set
 
 Interpretation rule:
 

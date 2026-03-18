@@ -1,3 +1,4 @@
+import json
 from itertools import cycle
 from pathlib import Path
 
@@ -151,6 +152,32 @@ class ASRTask:
             "optimizer_state_dict": optimizer.state_dict(),
         }
 
+    def _resolve_readout_steps(self) -> tuple[int, ...]:
+        configured = self.cfg.experiment.get("readout_steps", [])
+        if configured in (None, "", "null"):
+            return ()
+        return tuple(sorted({int(step) for step in configured if int(step) > 0}))
+
+    def _readout_checkpoint_path(self, checkpoint_path: Path, completed_steps: int) -> Path:
+        return checkpoint_path.with_name(f"{checkpoint_path.stem}_step{completed_steps}{checkpoint_path.suffix}")
+
+    def _maybe_save_readout_checkpoint(
+        self,
+        model: torch.nn.Module,
+        optimizer: AdamW,
+        completed_steps: int,
+        last_loss: float,
+    ) -> Path | None:
+        checkpoint_path = resolve_asr_checkpoint_path(self.cfg)
+        if checkpoint_path is None:
+            return None
+        if completed_steps not in self._resolve_readout_steps():
+            return None
+        readout_path = self._readout_checkpoint_path(checkpoint_path, completed_steps)
+        readout_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(self._checkpoint_payload(model, optimizer, completed_steps, last_loss), readout_path)
+        return readout_path
+
     def _maybe_save_checkpoint(
         self,
         model: torch.nn.Module,
@@ -208,6 +235,7 @@ class ASRTask:
         last_loss = 0.0
         train_loss_source = "native_model_loss" if getattr(model, "uses_native_train_loss", False) else "ctc_loss"
         completed_steps = resumed_steps
+        readout_paths: list[Path] = []
         for step_index, batch in zip(range(max_steps), cycle(self.build_dataloader()), strict=False):
             completed_steps = resumed_steps + step_index + 1
             batch = _move_asr_batch(batch, device)
@@ -225,6 +253,9 @@ class ASRTask:
             loss.backward()
             optimizer.step()
             last_loss = float(loss.item())
+            readout_path = self._maybe_save_readout_checkpoint(model, optimizer, completed_steps, last_loss)
+            if readout_path is not None:
+                readout_paths.append(readout_path)
             reporter.log_step(
                 completed_steps,
                 {
@@ -241,6 +272,8 @@ class ASRTask:
             "train_loss_source": train_loss_source,
             "checkpoint_saved": float(checkpoint_path is not None),
             "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+            "readout_checkpoint_count": float(len(readout_paths)),
+            "readout_checkpoint_paths": json.dumps([str(path) for path in readout_paths]),
         }
 
 
