@@ -7,8 +7,8 @@ from hydra import compose, initialize_config_dir
 import torch
 from torch import nn
 
-from src.data.batch_types import ASRBatch
-from src.data.collators import ASRBatchMetadata, ASRCollatorOutput
+from src.data.batch_types import ASRBatch, TTSBatch
+from src.data.collators import ASRBatchMetadata, ASRCollatorOutput, TTSBatchMetadata, TTSCollatorOutput
 from src.tasks.unified_task import UnifiedTask, run_unified_evaluation
 
 
@@ -318,3 +318,91 @@ def test_unified_eval_uses_native_seq2seq_asr_route_when_model_exposes_generate_
     assert summary["asr_seq2seq_loss"] == 0.25
     assert summary["asr_decode_sample_count"] == 1.0
     assert summary["asr_wer"] == 0.0
+
+
+def test_unified_eval_emits_anchor_comparable_tts_fields_and_keeps_legacy_free_running_keys(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    checkpoint_path = tmp_path / "u1_tts_eval.pt"
+    cfg = compose_config(
+        "task=unified_speecht5_u1_factorized",
+        "data=unified_phasea_clean100_holdout_a1_aligned",
+        "model=unified_speecht5_u1_factorized",
+        "experiment=phasea_unified_speecht5_u1_factorized_eval",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "data.asr.batch_size=1",
+        "data.asr.num_workers=0",
+        "data.tts.batch_size=1",
+        "data.tts.num_workers=0",
+        "experiment.eval_modalities=tts",
+        f"experiment.checkpoint_path={checkpoint_path}",
+    )
+    summarize_calls: list[dict[str, object]] = []
+
+    class FakeUnifiedTTSModel(nn.Module):
+        def forward_tts(self, batch: TTSBatch) -> dict[str, torch.Tensor]:
+            return {"mel": batch.mel.clone()}
+
+        def generate_tts(self, batch: TTSBatch) -> dict[str, torch.Tensor]:
+            return {
+                "mel": batch.mel.clone(),
+                "predicted_mel_lens": batch.mel_lens.clone(),
+            }
+
+    def _fake_summarize_generated_tts_outputs(**kwargs):
+        summarize_calls.append(kwargs)
+        if len(summarize_calls) == 1:
+            return {
+                "tts_asr_backend": "debug_constant_blank_asr",
+                "tts_asr_wer": 0.11,
+                "tts_asr_cer": 0.22,
+                "tts_mel_ssim": 0.33,
+            }
+        return {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.44,
+            "tts_asr_cer": 0.55,
+            "tts_mel_ssim": 0.66,
+        }
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr("src.tasks.unified_task.summarize_generated_tts_outputs", _fake_summarize_generated_tts_outputs)
+    task = UnifiedTask(cfg)
+
+    def _fake_tts_eval_loader():
+        batch = TTSBatch(
+            text_tokens=torch.tensor([[1, 2, 3], [4, 5, 0]], dtype=torch.long),
+            text_lens=torch.tensor([3, 2], dtype=torch.long),
+            mel=torch.randn(2, 6, 80),
+            mel_lens=torch.tensor([6, 5], dtype=torch.long),
+            speaker_id=torch.tensor([0, 1], dtype=torch.long),
+            texts=["anchor aligned one", "anchor aligned two"],
+        )
+        metadata = TTSBatchMetadata(
+            speaker_id=torch.tensor([0, 1], dtype=torch.long),
+            utterance_id=["tts_utt_0", "tts_utt_1"],
+        )
+        return [TTSCollatorOutput(batch=batch, metadata=metadata)]
+
+    task.build_tts_eval_dataloader = _fake_tts_eval_loader  # type: ignore[method-assign]
+
+    monkeypatch.setattr(
+        "src.tasks.unified_task.load_unified_checkpoint",
+        lambda cfg, device=None: (task, FakeUnifiedTTSModel().to(device or torch.device("cpu")), {"completed_steps": 2}),
+    )
+
+    summary = run_unified_evaluation(cfg)
+
+    assert len(summarize_calls) == 2
+    assert all(call["waveform_backend_name"] == "speecht5_hifigan" for call in summarize_calls)
+    assert "teacher_forced_tts_mel_l1" in summary
+    assert summary["teacher_forced_tts_mel_l1"] == summary["tts_mel_l1"]
+    assert summary["teacher_forced_tts_asr_wer"] == 0.11
+    assert summary["teacher_forced_tts_asr_cer"] == 0.22
+    assert summary["free_running_tts_asr_wer"] == 0.44
+    assert summary["free_running_tts_asr_cer"] == 0.55
+    assert summary["tts_asr_wer"] == 0.44
+    assert summary["tts_asr_cer"] == 0.55
+    assert summary["tts_generated_examples"] == 2.0

@@ -317,6 +317,21 @@ def test_unified_speecht5_u1_factorized_builds_with_shared_content_trunk_and_nat
     assert any(name.startswith("tts_model.speech_decoder_postnet") for name in trainable_names)
 
 
+def test_unified_speecht5_u1_factorized_asr_only_route_matches_a1_decoder_only_freeze_scope(
+    patch_fake_u1_speecht5: None,
+) -> None:
+    cfg = _compose_u1_cfg("experiment.training_modalities=asr")
+    model = UnifiedTask(cfg).build_model()
+    trainable_names = {name for name, parameter in model.named_parameters() if parameter.requires_grad}
+
+    assert model.trainable_modules == ("asr_model.speecht5.decoder",)
+    assert model.future_unfreeze_modules == ("asr_model.speecht5.encoder",)
+    assert any(name.startswith("asr_model.speecht5.decoder") for name in trainable_names)
+    assert not any(name.startswith("shared_content_trunk") for name in trainable_names)
+    assert not any(name.startswith("tts_model") for name in trainable_names)
+    assert not any(name.startswith("tts_speaker_embedding") for name in trainable_names)
+
+
 def test_unified_speecht5_u1_factorized_asr_only_route_train_smoke_skips_tts_loader(
     monkeypatch: pytest.MonkeyPatch,
     patch_fake_u1_speecht5: None,

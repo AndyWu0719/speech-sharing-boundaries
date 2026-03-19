@@ -42,6 +42,7 @@ from src.evaluation.tts_metrics import (
     compute_finite_output_rate,
     compute_mel_l1,
     compute_non_silent_rate,
+    prefix_tts_summary_keys,
     save_tts_artifacts,
     summarize_generated_tts_outputs,
     trim_reference_mels,
@@ -117,6 +118,20 @@ def _resolve_unified_training_modalities(cfg: DictConfig) -> str:
     if modalities in {"joint", "asr", "tts"}:
         return modalities
     raise ValueError(f"Unsupported experiment.training_modalities value: {modalities}")
+
+
+def _resolve_u1_factorized_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
+    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
+    if str(cfg.model.get("name")) != "unified_speecht5_u1_factorized":
+        return trainable_modules, future_unfreeze_modules
+    if not bool(cfg.model.get("freeze_backbone", False)):
+        return trainable_modules, future_unfreeze_modules
+    if _resolve_unified_training_modalities(cfg) != "asr":
+        return trainable_modules, future_unfreeze_modules
+    # Keep the ASR-only parity route aligned to the validated A1 anchor:
+    # decoder-only fine-tuning, without adapting the shared trunk.
+    return ("asr_model.speecht5.decoder",), ("asr_model.speecht5.encoder",)
 
 
 def _canonical_metadata_summary(model: torch.nn.Module) -> dict[str, object]:
@@ -522,6 +537,7 @@ class UnifiedTask:
                     f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
                 )
             cache_dir = self.cfg.model.get("cache_dir")
+            trainable_modules, future_unfreeze_modules = _resolve_u1_factorized_route_freeze_modules(self.cfg)
             return UnifiedSpeechT5U1FactorizedModel(
                 asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
                 asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
@@ -531,8 +547,8 @@ class UnifiedTask:
                 tts_num_speakers=int(self.cfg.model.tts_num_speakers),
                 tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
                 freeze_backbone=bool(self.cfg.model.freeze_backbone),
-                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
-                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                trainable_modules=trainable_modules,
+                future_unfreeze_modules=future_unfreeze_modules,
                 local_files_only=bool(self.cfg.model.local_files_only),
                 cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
                 asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
@@ -905,6 +921,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     tts_mel_total = 0.0
     asr_batches = 0
     tts_batches = 0
+    teacher_forced_trimmed_mels: list[torch.Tensor] = []
     tts_trimmed_mels: list[torch.Tensor] = []
     tts_reference_mels: list[torch.Tensor] = []
     tts_utterance_ids: list[str] = []
@@ -975,6 +992,9 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                 moved_batch = _move_tts_batch(collated.batch, device)
                 output = model.forward_tts(moved_batch)
                 tts_mel_total += compute_mel_l1(output["mel"], moved_batch.mel, moved_batch.mel_lens)
+                teacher_forced_trimmed_mels.extend(
+                    trim_reference_mels(output["mel"], moved_batch.mel_lens.detach().cpu())
+                )
                 if hasattr(model, "generate_tts"):
                     generated_output = model.generate_tts(moved_batch)
                 else:
@@ -1092,9 +1112,23 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                 limit=artifact_limit,
             )
         metric_limit = None if tts_metric_examples <= 0 else tts_metric_examples
+        expensive_teacher_forced_trimmed_mels = teacher_forced_trimmed_mels[:metric_limit]
         expensive_trimmed_mels = tts_trimmed_mels[:metric_limit]
         expensive_reference_mels = tts_reference_mels[:metric_limit]
         expensive_references = tts_references[:metric_limit]
+        teacher_forced_tts_summary = summarize_generated_tts_outputs(
+            predicted_mels=expensive_teacher_forced_trimmed_mels,
+            reference_mels=expensive_reference_mels,
+            references=expensive_references,
+            sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
+            n_fft=int(cfg.data.tts.n_fft),
+            hop_length=int(cfg.data.tts.hop_length),
+            win_length=int(cfg.data.tts.win_length),
+            n_mels=int(cfg.data.tts.n_mels),
+            mel_backend_name=tts_mel_backend_name,
+            waveform_backend_name=tts_waveform_backend_name,
+            asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+        )
         generated_tts_summary = summarize_generated_tts_outputs(
             predicted_mels=expensive_trimmed_mels,
             reference_mels=expensive_reference_mels,
@@ -1111,13 +1145,29 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         summary.update(
             {
                 "tts_eval_batches": float(tts_batches),
+                "tts_generated_examples": float(len(tts_trimmed_mels)),
                 "tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
+                "teacher_forced_tts_mel_l1": 0.0 if tts_batches == 0 else tts_mel_total / tts_batches,
                 "tts_finite_output_rate": compute_finite_output_rate(tts_trimmed_mels),
                 "tts_non_silent_rate": compute_non_silent_rate(tts_trimmed_mels),
                 "tts_duration_ratio_median": compute_duration_ratio_median(predicted_stack, reference_stack),
                 "tts_collapsed_output_rate": compute_collapsed_output_rate(tts_trimmed_mels),
                 "tts_artifact_count": float(artifact_count),
                 "tts_artifact_root": str(resolved_artifact_root),
+            }
+        )
+        summary.update(
+            {
+                key: value
+                for key, value in prefix_tts_summary_keys(teacher_forced_tts_summary, "teacher_forced").items()
+                if isinstance(value, (float, str))
+            }
+        )
+        summary.update(
+            {
+                key: value
+                for key, value in prefix_tts_summary_keys(generated_tts_summary, "free_running").items()
+                if isinstance(value, (float, str))
             }
         )
         summary.update(generated_tts_summary)

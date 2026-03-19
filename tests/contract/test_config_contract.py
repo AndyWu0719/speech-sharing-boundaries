@@ -334,6 +334,7 @@ def test_unified_speecht5_u1_factorized_leaves_compose_with_anchor_aligned_surfa
     assert cfg.experiment.name == "phasea_unified_speecht5_u1_factorized_eval"
     assert cfg.experiment.training_modalities == "joint"
     assert cfg.experiment.eval_modalities == "all"
+    assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
     assert get_model_spec("unified_speecht5_u1_factorized").family == "unified"
 
 

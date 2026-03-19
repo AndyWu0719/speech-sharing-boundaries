@@ -334,6 +334,7 @@ Unified evaluation now has two explicit surfaces:
 
 - full eval: `experiment=phasea_eval` keeps the default combined ASR+TTS readout, ASR beam metrics, and artifact generation
 - fast comparison eval: `experiment=phasea_eval_fast_tts` is for faster 40k/80k/120k checkpoint trend comparison and keeps only the TTS-side path with bounded expensive metrics and no artifact writes by default
+- canonical U1 parity eval: `experiment=phasea_unified_speecht5_u1_factorized_eval` now defaults its TTS waveform backend to `speecht5_hifigan` and emits anchor-comparable `teacher_forced_*` / `free_running_*` TTS summary fields while keeping the legacy unprefixed unified `tts_*` fields mapped to the free-running path
 
 Fast comparison overrides:
 
