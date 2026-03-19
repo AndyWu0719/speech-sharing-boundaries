@@ -21,6 +21,7 @@ from src.models.baselines.tts_speecht5_warmstart_a1 import (
     _load_a1_tts_speecht5_processor as _load_u_full_tts_speecht5_processor,
 )
 from src.models.unified.canonical_utils import build_model_metadata
+from src.models.unified.speecht5_official_base import load_converted_official_base_shared_backbone
 
 
 def _resolve_hidden_size(module: nn.Module) -> int:
@@ -87,6 +88,7 @@ class UnifiedSpeechT5UFullModel(nn.Module):
         tts_minlenratio: float,
         tts_maxlenratio: float,
         tts_max_speech_positions: int,
+        official_base_converted_dir: str | None = None,
     ) -> None:
         super().__init__()
         if sample_rate_hz <= 0:
@@ -96,8 +98,10 @@ class UnifiedSpeechT5UFullModel(nn.Module):
         self.sample_rate_hz = sample_rate_hz
         self.official_base_repo_id = official_base_repo_id
         self.official_base_checkpoint_file = official_base_checkpoint_file
+        self.official_base_converted_dir = official_base_converted_dir
         self.shared_backbone_init_strategy = shared_backbone_init_strategy
         self.shared_backbone_init_source = shared_backbone_init_source
+        self.official_base_artifact_metadata: dict[str, object] | None = None
         self.freeze_backbone = freeze_backbone
         self.trainable_modules = trainable_modules
         self.future_unfreeze_modules = future_unfreeze_modules
@@ -180,11 +184,35 @@ class UnifiedSpeechT5UFullModel(nn.Module):
         shared_backbone_init_source: str,
     ) -> tuple[nn.Module, nn.Module]:
         strategy_name = str(shared_backbone_init_strategy).lower()
+        if strategy_name == "official_base_converted":
+            if self.official_base_converted_dir in (None, "", "null"):
+                self.official_base_converted_dir = None
+            shared_encoder = copy.deepcopy(_resolve_wrapped_encoder(self.asr_model.speecht5.encoder))
+            shared_decoder = copy.deepcopy(_resolve_wrapped_decoder(self.asr_model.speecht5.decoder))
+            converted_encoder_state, converted_decoder_state, metadata = load_converted_official_base_shared_backbone(
+                self.official_base_converted_dir,
+                repo_id=self.official_base_repo_id,
+                checkpoint_file=self.official_base_checkpoint_file,
+            )
+            if metadata.get("source_repo_id") not in {None, self.official_base_repo_id}:
+                raise ValueError(
+                    "Unified SpeechT5 U_full official-base artifact repo mismatch: "
+                    f"expected {self.official_base_repo_id!r}, received {metadata.get('source_repo_id')!r}."
+                )
+            if metadata.get("source_checkpoint_file") not in {None, self.official_base_checkpoint_file}:
+                raise ValueError(
+                    "Unified SpeechT5 U_full official-base artifact checkpoint mismatch: "
+                    f"expected {self.official_base_checkpoint_file!r}, "
+                    f"received {metadata.get('source_checkpoint_file')!r}."
+                )
+            shared_encoder.load_state_dict(converted_encoder_state, strict=True)
+            shared_decoder.load_state_dict(converted_decoder_state, strict=True)
+            self.official_base_artifact_metadata = metadata
+            return shared_encoder, shared_decoder
         if strategy_name != "task_checkpoint_fallback":
             raise ValueError(
-                "Unified SpeechT5 U_full row only supports shared_backbone_init_strategy='task_checkpoint_fallback' "
-                "in the current transformers-only runtime. The official SpeechT5 base source is recorded via "
-                f"{self.official_base_repo_id}:{self.official_base_checkpoint_file}, but direct loading is not wired."
+                "Unified SpeechT5 U_full row supports shared_backbone_init_strategy values "
+                "{'task_checkpoint_fallback', 'official_base_converted'}."
             )
 
         source_name = str(shared_backbone_init_source).lower()

@@ -245,6 +245,38 @@ Current mainline interpretation:
 - A1-TTS is the validated active TTS baseline
 - the next phase should reuse the A1-TTS chassis for pretrained-compatible unified experiments after ASR-only reconfirm if needed
 
+## U_full Full-Share Baseline
+
+`unified_speecht5_u_full` remains the SpeechT5-style full-share unified row. It now has two explicit initialization surfaces:
+
+- fallback comparison surface:
+  - `model=unified_speecht5_u_full`
+  - `experiment=phasea_unified_speecht5_u_full`
+  - `shared_backbone_init_strategy=task_checkpoint_fallback`
+- canonical official-base-converted surface:
+  - `model=unified_speecht5_u_full_official_base`
+  - `experiment=phasea_unified_speecht5_u_full_official_base`
+  - `experiment=phasea_unified_speecht5_u_full_official_base_eval`
+  - `shared_backbone_init_strategy=official_base_converted`
+
+The canonical converted official-base artifact path is repo-local and reproducible:
+
+- `artifacts/speecht5_official_base/ajyy--SpeechT5__speecht5_base__hf_shared_backbone`
+
+Populate it with:
+
+```bash
+/data0/determined/users/andywu/config/.conda/envs/unified-asr-tts/bin/python \
+  scripts/convert_speecht5_official_base.py \
+  --local-files-only
+```
+
+Interpretation rule:
+
+- the official-base-converted row is now the intended mainline full-share baseline
+- the old fallback surface stays available only as an explicitly labeled comparison baseline
+- this is converted shared-backbone initialization, not a full fairseq-runtime reproduction of the original SpeechT5 training stack
+
 Later conditioned single-task variants remain optional:
 
 - keep the same warm-start SpeechT5 backbone
