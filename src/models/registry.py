@@ -73,6 +73,11 @@ MODEL_SPECS = {
         "unified",
         "Canonical pretrained-compatible SpeechT5 U1 factorized row with anchor-aligned ASR and TTS routes.",
     ),
+    "unified_speecht5_u_full": ModelSpec(
+        "unified_speecht5_u_full",
+        "unified",
+        "SpeechT5-style full-share unified baseline with one shared central encoder-decoder backbone and task-private pre/post nets.",
+    ),
 }
 
 MODEL_NAME_ALIASES = {

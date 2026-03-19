@@ -101,17 +101,28 @@ class _FakeWrappedSpeechT5Encoder(nn.Module):
 class _FakeSpeechT5EncoderWithPrenet(nn.Module):
     def __init__(self, hidden_size: int) -> None:
         super().__init__()
+        self.prenet = nn.Linear(1, 1)
         self.wrapped_encoder = _FakeWrappedSpeechT5Encoder(hidden_size)
 
     def forward(self, *args, **kwargs) -> _FakeEncoderOutput:
         return self.wrapped_encoder(*args, **kwargs)
 
 
+class _FakeSpeechT5DecoderWithPrenet(nn.Module):
+    def __init__(self, hidden_size: int) -> None:
+        super().__init__()
+        self.prenet = nn.Linear(hidden_size, hidden_size)
+        self.wrapped_decoder = nn.Linear(hidden_size, hidden_size)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return self.wrapped_decoder(self.prenet(hidden_states))
+
+
 class _FakeSpeechT5Backbone(nn.Module):
     def __init__(self, hidden_size: int) -> None:
         super().__init__()
         self.encoder = _FakeSpeechT5EncoderWithPrenet(hidden_size)
-        self.decoder = nn.Linear(hidden_size, hidden_size)
+        self.decoder = _FakeSpeechT5DecoderWithPrenet(hidden_size)
 
 
 class _FakeSpeechT5ASRModel(nn.Module):

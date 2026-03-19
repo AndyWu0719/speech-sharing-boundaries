@@ -27,6 +27,7 @@ TASKS = [
     "unified_shared_trunk",
     "unified_factorized",
     "unified_speecht5_u1_factorized",
+    "unified_speecht5_u_full",
 ]
 CANONICAL_MODEL_LEAVES = [
     "unified_full_share_300m",
@@ -69,6 +70,13 @@ RUNTIME_CONTRACTS = [
         "unified_phasea_clean100_holdout_a1_aligned",
         "unified_speecht5_u1_factorized",
         "phasea_unified_speecht5_u1_factorized",
+        UnifiedTask,
+    ),
+    (
+        "unified_speecht5_u_full",
+        "unified_phasea_clean100_holdout_a1_aligned",
+        "unified_speecht5_u_full",
+        "phasea_unified_speecht5_u_full",
         UnifiedTask,
     ),
 ]
@@ -337,6 +345,47 @@ def test_unified_speecht5_u1_factorized_leaves_compose_with_anchor_aligned_surfa
     assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
     assert get_model_spec("unified_speecht5_u1_factorized").family == "unified"
 
+
+
+
+def test_unified_speecht5_u_full_leaves_compose_with_explicit_official_base_fallback_contract() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u_full",
+        "data=unified_phasea_clean100_holdout_a1_aligned",
+        "model=unified_speecht5_u_full",
+        "trainer=phasea_unified",
+        "experiment=phasea_unified_speecht5_u_full_eval",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u_full"
+    assert cfg.task.family == "unified"
+    assert cfg.data.dataset_name == "unified_phasea_clean100_holdout_a1_aligned"
+    assert cfg.model.name == "unified_speecht5_u_full"
+    assert cfg.model.asr_pretrained_model_name_or_path == "microsoft/speecht5_asr"
+    assert cfg.model.tts_pretrained_model_name_or_path == "microsoft/speecht5_tts"
+    assert cfg.model.official_base_repo_id == "ajyy/SpeechT5"
+    assert cfg.model.official_base_checkpoint_file == "speecht5_base.pt"
+    assert cfg.model.shared_backbone_init_strategy == "task_checkpoint_fallback"
+    assert cfg.model.shared_backbone_init_source == "asr"
+    assert cfg.model.freeze_backbone is True
+    assert list(cfg.model.trainable_modules) == [
+        "shared_wrapped_encoder",
+        "shared_wrapped_decoder",
+        "asr_model.speecht5.decoder.prenet",
+        "tts_speaker_embedding",
+        "tts_speaker_embedding_projection",
+        "tts_model.speech_decoder_postnet",
+    ]
+    assert list(cfg.model.future_unfreeze_modules) == [
+        "asr_model.speecht5.encoder.prenet",
+        "tts_model.speecht5.encoder.prenet",
+        "tts_model.speecht5.decoder",
+        "tts_model.speech_decoder_prenet",
+    ]
+    assert cfg.experiment.name == "phasea_unified_speecht5_u_full_eval"
+    assert cfg.experiment.training_modalities == "joint"
+    assert cfg.experiment.eval_modalities == "all"
+    assert get_model_spec("unified_speecht5_u_full").family == "unified"
 
 def test_phasea_tts_warmstart_trainer_encodes_freeze_first_defaults_for_a1_tts() -> None:
     cfg = compose_config(
