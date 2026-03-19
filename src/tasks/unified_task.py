@@ -56,6 +56,7 @@ from src.models.unified.factorized_share import FactorizedShareModel
 from src.models.unified.full_share import FullShareModel
 from src.models.unified.shared_trunk import SharedTrunkModel
 from src.models.unified.speecht5_u1_factorized import UnifiedSpeechT5U1FactorizedModel
+from src.models.unified.speecht5_u2_factorized import UnifiedSpeechT5U2FactorizedModel
 from src.models.unified.speecht5_u_full import UnifiedSpeechT5UFullModel
 from src.probes.features import speaker_leakage_gap, summarize_latent_statistics
 from src.probes.train_probe import evaluate_nearest_centroid_probe, fit_nearest_centroid_probe
@@ -133,6 +134,30 @@ def _resolve_u1_factorized_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[
     # Keep the ASR-only parity route aligned to the validated A1 anchor:
     # decoder-only fine-tuning, without adapting the shared trunk.
     return ("asr_model.speecht5.decoder",), ("asr_model.speecht5.encoder",)
+
+
+def _resolve_u2_factorized_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
+    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
+    if str(cfg.model.get("name")) != "unified_speecht5_u2_factorized":
+        return trainable_modules, future_unfreeze_modules
+    if not bool(cfg.model.get("freeze_backbone", False)):
+        return trainable_modules, future_unfreeze_modules
+    training_modalities = _resolve_unified_training_modalities(cfg)
+    if training_modalities == "asr":
+        return ("asr_model.speecht5.decoder",), ("shared_wrapped_encoder", "asr_model.speecht5.encoder.prenet")
+    if training_modalities == "tts":
+        return (
+            "tts_speaker_embedding",
+            "tts_speaker_embedding_projection",
+            "tts_model.speech_decoder_postnet",
+        ), (
+            "shared_wrapped_encoder",
+            "tts_model.speecht5.encoder.prenet",
+            "tts_model.speecht5.decoder",
+            "tts_model.speech_decoder_prenet",
+        )
+    return trainable_modules, future_unfreeze_modules
 
 
 def _resolve_u_full_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -584,6 +609,35 @@ class UnifiedTask:
                 shared_content_ffn_dim=int(self.cfg.model.shared_content_ffn_dim),
                 shared_content_dropout=float(self.cfg.model.shared_content_dropout),
             )
+        if model_name == "unified_speecht5_u2_factorized":
+            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
+                raise ValueError(
+                    "Unified SpeechT5 U2 factorized row requires matching ASR/TTS sample rates, received "
+                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
+                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
+                )
+            cache_dir = self.cfg.model.get("cache_dir")
+            trainable_modules, future_unfreeze_modules = _resolve_u2_factorized_route_freeze_modules(self.cfg)
+            return UnifiedSpeechT5U2FactorizedModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=trainable_modules,
+                future_unfreeze_modules=future_unfreeze_modules,
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                shared_encoder_init_source=str(self.cfg.model.shared_encoder_init_source),
+            )
         if model_name == "unified_speecht5_u_full":
             if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
                 raise ValueError(
@@ -592,6 +646,7 @@ class UnifiedTask:
                     f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
                 )
             cache_dir = self.cfg.model.get("cache_dir")
+            official_base_converted_dir = self.cfg.model.get("official_base_converted_dir")
             trainable_modules, future_unfreeze_modules = _resolve_u_full_route_freeze_modules(self.cfg)
             return UnifiedSpeechT5UFullModel(
                 asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
@@ -615,6 +670,11 @@ class UnifiedTask:
                 tts_minlenratio=float(self.cfg.model.tts_minlenratio),
                 tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                official_base_converted_dir=(
+                    None
+                    if official_base_converted_dir in (None, "", "null")
+                    else str(official_base_converted_dir)
+                ),
             )
         raise KeyError(f"Unsupported unified model: {model_name}")
 

@@ -345,6 +345,7 @@ def test_unified_speecht5_u_full_official_base_leaf_uses_canonical_repo_local_ar
     cfg = _compose_u_full_official_cfg()
 
     assert cfg.model.shared_backbone_init_strategy == "official_base_converted"
+    assert cfg.model.official_base_converted_dir == str(canonical_official_speecht5_base_artifact_dir())
     assert canonical_official_speecht5_base_artifact_dir().as_posix().endswith(
         "artifacts/speecht5_official_base/ajyy--SpeechT5__speecht5_base__hf_shared_backbone"
     )
@@ -352,18 +353,15 @@ def test_unified_speecht5_u_full_official_base_leaf_uses_canonical_repo_local_ar
 
 def test_unified_speecht5_u_full_official_base_leaf_builds_from_relative_repo_local_artifact_dir(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     patch_fake_u_full_speecht5: None,
 ) -> None:
-    from src.models.unified import speecht5_official_base as official_base_module
-
-    monkeypatch.setattr(official_base_module, "REPO_ROOT", tmp_path)
-    expected_encoder_state, expected_decoder_state = _write_fake_official_base_artifact(
-        official_base_module.canonical_official_speecht5_base_artifact_dir()
-    )
-    cfg = _compose_u_full_official_cfg()
+    expected_encoder_state, expected_decoder_state = _write_fake_official_base_artifact(tmp_path / "official_artifact")
+    cfg = _compose_u_full_official_cfg(f"model.official_base_converted_dir={tmp_path / 'official_artifact'}")
     model = UnifiedTask(cfg).build_model()
 
     assert model.shared_backbone_init_strategy == "official_base_converted"
+    assert model.official_base_converted_dir == str(tmp_path / "official_artifact")
+    assert model.asr_model.speecht5.encoder.wrapped_encoder is model.shared_wrapped_encoder
+    assert model.tts_model.speecht5.decoder.wrapped_decoder is model.shared_wrapped_decoder
     assert model.shared_wrapped_encoder.state_dict()["proj.weight"].tolist() == expected_encoder_state["proj.weight"].tolist()
     assert model.shared_wrapped_decoder.state_dict()["bias"].tolist() == expected_decoder_state["bias"].tolist()
