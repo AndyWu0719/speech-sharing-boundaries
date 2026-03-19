@@ -56,7 +56,6 @@ from src.models.unified.factorized_share import FactorizedShareModel
 from src.models.unified.full_share import FullShareModel
 from src.models.unified.shared_trunk import SharedTrunkModel
 from src.models.unified.speecht5_u1_factorized import UnifiedSpeechT5U1FactorizedModel
-from src.models.unified.speecht5_u2_factorized import UnifiedSpeechT5U2FactorizedModel
 from src.models.unified.speecht5_u_full import UnifiedSpeechT5UFullModel
 from src.probes.features import speaker_leakage_gap, summarize_latent_statistics
 from src.probes.train_probe import evaluate_nearest_centroid_probe, fit_nearest_centroid_probe
@@ -158,6 +157,17 @@ def _resolve_u2_factorized_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[
             "tts_model.speech_decoder_prenet",
         )
     return trainable_modules, future_unfreeze_modules
+
+
+def _load_u2_factorized_model_class():
+    try:
+        from src.models.unified.speecht5_u2_factorized import UnifiedSpeechT5U2FactorizedModel
+    except ModuleNotFoundError as exc:  # pragma: no cover - exercised via import-hygiene regression test
+        raise ModuleNotFoundError(
+            "Unified SpeechT5 U2 factorized row was requested, but "
+            "src.models.unified.speecht5_u2_factorized is unavailable in this snapshot."
+        ) from exc
+    return UnifiedSpeechT5U2FactorizedModel
 
 
 def _resolve_u_full_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -618,7 +628,8 @@ class UnifiedTask:
                 )
             cache_dir = self.cfg.model.get("cache_dir")
             trainable_modules, future_unfreeze_modules = _resolve_u2_factorized_route_freeze_modules(self.cfg)
-            return UnifiedSpeechT5U2FactorizedModel(
+            u2_model_class = _load_u2_factorized_model_class()
+            return u2_model_class(
                 asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
                 asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
                 tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),

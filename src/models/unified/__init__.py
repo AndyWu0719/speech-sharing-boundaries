@@ -1,4 +1,6 @@
 """Unified model namespace reserved for later phases."""
+from importlib import import_module
+
 from src.models.unified.canonical_factorized_content_only import CanonicalFactorizedContentOnlyModel
 from src.models.unified.canonical_full_share import CanonicalFullShareModel
 from src.models.unified.canonical_shared_trunk import CanonicalSharedTrunkModel
@@ -16,5 +18,18 @@ __all__ = [
     "CanonicalSharedTrunkModel",
     "CanonicalFactorizedContentOnlyModel",
     "UnifiedSpeechT5U1FactorizedModel",
+    "UnifiedSpeechT5U2FactorizedModel",
     "UnifiedSpeechT5UFullModel",
 ]
+
+
+def __getattr__(name: str):
+    if name == "UnifiedSpeechT5U2FactorizedModel":
+        try:
+            return import_module("src.models.unified.speecht5_u2_factorized").UnifiedSpeechT5U2FactorizedModel
+        except ModuleNotFoundError as exc:  # pragma: no cover - exercised via import-hygiene regression test
+            raise ModuleNotFoundError(
+                "Unified SpeechT5 U2 factorized row was requested, but "
+                "src.models.unified.speecht5_u2_factorized is unavailable in this snapshot."
+            ) from exc
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
