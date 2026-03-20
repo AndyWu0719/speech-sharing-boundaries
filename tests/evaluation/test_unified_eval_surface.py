@@ -256,6 +256,37 @@ def test_unified_eval_can_skip_tts_artifact_writes(monkeypatch, tmp_path: Path) 
     assert not artifact_root.exists()
 
 
+def test_unified_eval_propagates_tts_eval_profile_to_summary_calls(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(
+        tmp_path,
+        "+experiment.eval_modalities=tts",
+        "+experiment.tts_eval_profile=fast",
+        "+experiment.tts_save_artifacts=false",
+    )
+    summarize_calls: list[dict[str, object]] = []
+
+    def _fake_summarize_generated_tts_outputs(**kwargs):
+        summarize_calls.append(kwargs)
+        return {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_eval_profile": str(kwargs["eval_profile"]),
+        }
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr("src.tasks.unified_task.summarize_generated_tts_outputs", _fake_summarize_generated_tts_outputs)
+
+    summary = run_unified_evaluation(cfg)
+
+    assert len(summarize_calls) == 2
+    assert all(call["eval_profile"] == "fast" for call in summarize_calls)
+    assert summary["teacher_forced_tts_eval_profile"] == "fast"
+    assert summary["free_running_tts_eval_profile"] == "fast"
+    assert summary["tts_eval_profile"] == "fast"
+
+
 def test_unified_eval_uses_native_seq2seq_asr_route_when_model_exposes_generate_asr(monkeypatch, tmp_path: Path) -> None:
     checkpoint_path = tmp_path / "u1_eval.pt"
     cfg = compose_config(

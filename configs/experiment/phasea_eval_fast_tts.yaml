@@ -4,6 +4,7 @@ multitask_sampling: alternating
 checkpoint_path: null
 artifact_root: null
 resume_from_checkpoint: true
+tts_eval_profile: fast
 eval_batches: 8
 probe_batches: 0
 eval_modalities: tts

@@ -448,6 +448,7 @@ def test_phasea_fast_tts_eval_leaf_composes() -> None:
 
     assert cfg.experiment.eval_modalities == "tts"
     assert cfg.experiment.compute_asr_beam_metrics is False
+    assert cfg.experiment.tts_eval_profile == "fast"
     assert cfg.experiment.tts_metric_examples == 64
     assert cfg.experiment.tts_artifact_examples == 0
     assert cfg.experiment.tts_save_artifacts is False

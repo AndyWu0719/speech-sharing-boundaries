@@ -1097,6 +1097,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     compute_asr_beam_metrics = evaluate_asr and bool(cfg.experiment.get("compute_asr_beam_metrics", True))
     tts_metric_examples = max(0, int(cfg.experiment.get("tts_metric_examples", 0)))
     tts_save_artifacts = bool(cfg.experiment.get("tts_save_artifacts", True))
+    tts_eval_profile = str(cfg.experiment.get("tts_eval_profile", "full"))
     tts_mel_backend_name = str(cfg.data.tts.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
     tts_waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
     use_native_asr_route_eval = evaluate_asr and getattr(model, "uses_generate_asr", False)
@@ -1317,6 +1318,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             mel_backend_name=tts_mel_backend_name,
             waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+            eval_profile=tts_eval_profile,
         )
         generated_tts_summary = summarize_generated_tts_outputs(
             predicted_mels=expensive_trimmed_mels,
@@ -1330,6 +1332,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             mel_backend_name=tts_mel_backend_name,
             waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
+            eval_profile=tts_eval_profile,
         )
         summary.update(
             {

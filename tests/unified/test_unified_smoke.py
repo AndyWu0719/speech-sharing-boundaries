@@ -1147,7 +1147,9 @@ def test_unified_shared_trunk_phasea_fast_tts_eval_skips_asr_metrics_and_artifac
     assert eval_result.returncode == 0, eval_result.stderr
     assert "tts_finite_output_rate:" in eval_result.stdout
     assert "tts_asr_wer:" in eval_result.stdout
-    assert "tts_mcd:" in eval_result.stdout
+    assert "tts_eval_profile: fast" in eval_result.stdout
+    assert "tts_waveform_pesq:" not in eval_result.stdout
+    assert "tts_mcd:" not in eval_result.stdout
     assert "asr_blank_argmax_rate:" not in eval_result.stdout
     assert "asr_beam_non_empty_rate:" not in eval_result.stdout
     assert "asr_beam_wer:" not in eval_result.stdout
