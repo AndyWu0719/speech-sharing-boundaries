@@ -9,6 +9,7 @@ from src.models.unified.full_share import FullShareModel
 from src.models.unified.shared_trunk import SharedTrunkModel
 from src.models.unified.speecht5_u1_factorized import UnifiedSpeechT5U1FactorizedModel
 from src.models.unified.speecht5_u_full import UnifiedSpeechT5UFullModel
+from src.models.unified.speecht5_u3_full_share import UnifiedSpeechT5U3FullShareModel
 
 __all__ = [
     "FullShareModel",
@@ -20,6 +21,7 @@ __all__ = [
     "UnifiedSpeechT5U1FactorizedModel",
     "UnifiedSpeechT5U2FactorizedModel",
     "UnifiedSpeechT5UFullModel",
+    "UnifiedSpeechT5U3FullShareModel",
 ]
 
 

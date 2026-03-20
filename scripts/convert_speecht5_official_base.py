@@ -19,12 +19,12 @@ from src.models.unified.speecht5_official_base import (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Convert the official SpeechT5 base checkpoint into an HF-aligned shared-backbone artifact."
+        description="Convert the official SpeechT5 base checkpoint into an HF-aligned module-bundle artifact."
     )
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="Directory to write the converted shared-backbone artifact. Defaults to the canonical repo-local artifact path.",
+        help="Directory to write the converted official-base module bundle. Defaults to the canonical repo-local artifact path.",
     )
     parser.add_argument("--repo-id", default="ajyy/SpeechT5", help="Official SpeechT5 checkpoint repo id.")
     parser.add_argument("--checkpoint-file", default="speecht5_base.pt", help="Official SpeechT5 checkpoint filename.")

@@ -37,6 +37,12 @@ TASK_SPECS = {
         "Pretrained-compatible unified SpeechT5 factorized row with anchor-aligned ASR and TTS routes.",
         "unified_speecht5_u1_factorized",
     ),
+    "unified_speecht5_u3_full_share": TaskSpec(
+        "unified_speecht5_u3_full_share",
+        "train",
+        "Faithful SpeechT5-style full-share unified row with official-base-initialized shared backbone and alignable route modules.",
+        "unified_speecht5_u3_full_share",
+    ),
     "unified_speecht5_u_full": TaskSpec(
         "unified_speecht5_u_full",
         "train",

@@ -78,6 +78,11 @@ MODEL_SPECS = {
         "unified",
         "SpeechT5-style full-share unified baseline with one shared central encoder-decoder backbone and task-private pre/post nets.",
     ),
+    "unified_speecht5_u3_full_share": ModelSpec(
+        "unified_speecht5_u3_full_share",
+        "unified",
+        "Faithful SpeechT5-style full-share unified baseline with official-base initialization for all alignable shared and task-private modules.",
+    ),
 }
 
 MODEL_NAME_ALIASES = {
