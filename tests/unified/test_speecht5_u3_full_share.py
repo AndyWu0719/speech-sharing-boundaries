@@ -388,6 +388,34 @@ def test_unified_speecht5_u3_full_share_tts_only_freeze_scope_keeps_decoder_pren
     assert not any(name.startswith("tts_speaker_embedding") for name in trainable_names)
 
 
+def test_unified_speecht5_u3_full_share_tts_stage2_freeze_scope_unfreezes_shared_decoder(
+    patch_fake_u3_speecht5: None,
+) -> None:
+    cfg = _compose_u3_cfg(
+        "experiment.training_modalities=tts",
+        "model=unified_speecht5_u3_full_share_tts_continuation",
+        "trainer=phasea_unified_speecht5_u3_tts_continuation",
+        "experiment=phasea_unified_speecht5_u3_full_share_tts_continuation",
+        "model.freeze_backbone=true",
+    )
+    model = UnifiedTask(cfg).build_model()
+    trainable_names = {name for name, parameter in model.named_parameters() if parameter.requires_grad}
+
+    assert model.trainable_modules == (
+        "shared_wrapped_decoder",
+        "tts_model.speecht5.decoder.prenet",
+        "tts_model.speech_decoder_postnet",
+    )
+    assert model.future_unfreeze_modules == (
+        "shared_wrapped_encoder",
+        "tts_model.speecht5.encoder.prenet",
+    )
+    assert any("wrapped_decoder" in name for name in trainable_names)
+    assert any(name.startswith("tts_model.speecht5.decoder.prenet") for name in trainable_names)
+    assert any(name.startswith("tts_model.speech_decoder_postnet") for name in trainable_names)
+    assert not any(name.startswith("shared_wrapped_encoder") for name in trainable_names)
+
+
 def test_unified_speecht5_u3_full_share_tts_requires_ref_audio_and_ignores_speaker_id(
     patch_fake_u3_speecht5: None,
 ) -> None:

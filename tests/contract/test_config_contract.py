@@ -371,6 +371,27 @@ def test_unified_u3_tts_calibration_surface_composes() -> None:
     assert cfg.experiment.eval_modalities == "tts"
 
 
+def test_unified_u3_tts_continuation_surface_composes() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share_tts_continuation",
+        "trainer=phasea_unified_speecht5_u3_tts_continuation",
+        "experiment=phasea_unified_speecht5_u3_full_share_tts_continuation",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u3_full_share"
+    assert cfg.model.name == "unified_speecht5_u3_full_share"
+    assert cfg.model.freeze_backbone is True
+    assert cfg.model.freeze_profile == "tts_continuation"
+    assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
+    assert cfg.trainer.learning_rate == pytest.approx(1.0e-4)
+    assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_tts_continuation"
+    assert cfg.experiment.training_modalities == "tts"
+    assert cfg.experiment.eval_modalities == "tts"
+    assert list(cfg.experiment.readout_steps) == [250, 500, 1000, 2000]
+
+
 def test_tts_speecht5_warmstart_a1_leaves_compose_with_tts_task() -> None:
     cfg = compose_config(
         "task=tts_only",

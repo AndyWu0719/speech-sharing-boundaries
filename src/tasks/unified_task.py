@@ -206,6 +206,15 @@ def _resolve_u3_full_share_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[
     if training_modalities == "asr":
         return ("asr_model.speecht5.decoder",), ("shared_wrapped_encoder", "asr_model.speecht5.encoder.prenet")
     if training_modalities == "tts":
+        if str(cfg.model.get("freeze_profile", "")) == "tts_continuation":
+            return (
+                "shared_wrapped_decoder",
+                "tts_model.speecht5.decoder.prenet",
+                "tts_model.speech_decoder_postnet",
+            ), (
+                "shared_wrapped_encoder",
+                "tts_model.speecht5.encoder.prenet",
+            )
         return (
             "tts_model.speecht5.decoder.prenet",
             "tts_model.speech_decoder_postnet",

@@ -1,0 +1,8 @@
+defaults:
+  - unified_speecht5_u3_full_share
+
+name: unified_speecht5_u3_full_share
+freeze_backbone: true
+freeze_profile: tts_continuation
+trainable_modules: []
+future_unfreeze_modules: []

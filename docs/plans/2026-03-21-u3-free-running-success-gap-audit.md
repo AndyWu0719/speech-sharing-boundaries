@@ -81,3 +81,54 @@ After that calibration checkpoint exists, resume into the existing joint full-al
 - It does not revert continuous external speaker conditioning.
 - It changes only the missing success condition most strongly suggested by the evidence:
   a proper TTS route calibration stage before joint training.
+
+## Calibration result and next gap
+
+The first-stage calibration was worth keeping, but it was not sufficient for free-running success.
+
+Observed trajectory on the calibration checkpoints:
+
+- `step250`
+  - `teacher_forced_tts_asr_wer = 0.5686`
+  - `free_running_tts_asr_wer = 1.0`
+  - `tts_duration_ratio_median = 2.0290`
+- `step500`
+  - `teacher_forced_tts_asr_wer = 0.3922`
+  - `free_running_tts_asr_wer = 1.0`
+  - `tts_duration_ratio_median = 1.8210`
+- `step1000`
+  - `teacher_forced_tts_asr_wer = 0.4020`
+  - `free_running_tts_asr_wer = 1.0`
+  - `tts_duration_ratio_median = 1.5594`
+- `step2000`
+  - `teacher_forced_tts_asr_wer = 0.3137`
+  - `free_running_tts_asr_wer = 1.0`
+  - `tts_duration_ratio_median = 1.4844`
+
+Interpretation:
+
+- the calibration stage clearly improves the TTS route
+- teacher-forced quality improves materially
+- free-running duration drift is greatly reduced
+- but free-running intelligibility is still at the floor
+
+This narrows the next gap further:
+
+- stage 1 calibration fixed conditioning adaptation and coarse length behavior
+- the remaining gap now looks like missing decoder-side continuation, not missing conditioning alone
+
+## Minimal next change
+
+Introduce a second U3 TTS-only continuation stage with:
+
+- `freeze_backbone=true`
+- trainable modules:
+  - `shared_wrapped_decoder`
+  - `tts_model.speecht5.decoder.prenet`
+  - `tts_model.speech_decoder_postnet`
+- future unfreeze modules:
+  - `shared_wrapped_encoder`
+  - `tts_model.speecht5.encoder.prenet`
+- a lower continuation learning rate closer to the successful TTS warm-start baseline
+
+This keeps the encoder frozen while letting the autoregressive decoder stack adapt to the calibrated continuous speaker-conditioning surface.
