@@ -364,6 +364,42 @@ def test_unified_speecht5_u3_full_share_asr_route_train_smoke(
     assert summary["training_modalities"] == "asr"
 
 
+def test_unified_checkpoint_resume_can_skip_optimizer_state(tmp_path: Path) -> None:
+    cfg = _compose_u3_task_cfg(
+        "experiment.resume_from_checkpoint=true",
+        "+experiment.resume_optimizer_state=false",
+        f"experiment.checkpoint_path={tmp_path / 'resume.pt'}",
+    )
+    task = UnifiedTask(cfg)
+
+    model = nn.Linear(2, 2)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1.0e-4)
+
+    saved_model = nn.Linear(2, 2)
+    with torch.no_grad():
+        saved_model.weight.fill_(3.0)
+        saved_model.bias.fill_(4.0)
+    saved_optimizer = torch.optim.AdamW(saved_model.parameters(), lr=5.0e-4)
+    checkpoint_path = tmp_path / "resume.pt"
+    torch.save(
+        {
+            "task_name": "unified_speecht5_u3_full_share",
+            "model_name": "unified_speecht5_u3_full_share",
+            "model_state_dict": saved_model.state_dict(),
+            "optimizer_state_dict": saved_optimizer.state_dict(),
+            "completed_steps": 2000,
+        },
+        checkpoint_path,
+    )
+
+    resumed_steps = task._maybe_load_checkpoint(model, optimizer, torch.device("cpu"))
+
+    assert resumed_steps == 2000
+    assert torch.allclose(model.weight, torch.full_like(model.weight, 3.0))
+    assert torch.allclose(model.bias, torch.full_like(model.bias, 4.0))
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(1.0e-4)
+
+
 def test_unified_speecht5_u3_full_share_tts_only_freeze_scope_keeps_decoder_prenet_and_postnet_trainable(
     patch_fake_u3_speecht5: None,
 ) -> None:

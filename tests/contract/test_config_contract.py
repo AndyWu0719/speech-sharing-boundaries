@@ -387,6 +387,8 @@ def test_unified_u3_tts_continuation_surface_composes() -> None:
     assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
     assert cfg.trainer.learning_rate == pytest.approx(1.0e-4)
     assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_tts_continuation"
+    assert cfg.experiment.resume_from_checkpoint is True
+    assert cfg.experiment.resume_optimizer_state is False
     assert cfg.experiment.training_modalities == "tts"
     assert cfg.experiment.eval_modalities == "tts"
     assert list(cfg.experiment.readout_steps) == [250, 500, 1000, 2000]

@@ -930,7 +930,8 @@ class UnifiedTask:
             return 0
         checkpoint = torch.load(checkpoint_path, map_location=device)
         model.load_state_dict(checkpoint["model_state_dict"])
-        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if bool(self.cfg.experiment.get("resume_optimizer_state", True)):
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         return int(checkpoint.get("completed_steps", 0))
 
     def _maybe_save_checkpoint(

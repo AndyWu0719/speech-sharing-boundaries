@@ -6,4 +6,5 @@ artifact_root: null
 tts_artifact_examples: 4
 tts_eval_profile: full
 resume_from_checkpoint: false
+resume_optimizer_state: true
 readout_steps: []

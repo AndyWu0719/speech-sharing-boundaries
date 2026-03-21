@@ -8,6 +8,7 @@ tts_artifact_examples: 16
 tts_waveform_backend: speecht5_hifigan
 tts_intelligibility_backend: torchaudio_wav2vec2_asr_base_960h
 resume_from_checkpoint: true
+resume_optimizer_state: false
 readout_steps: [250, 500, 1000, 2000]
 eval_batches: 0
 probe_batches: 0
