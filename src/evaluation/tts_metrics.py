@@ -8,6 +8,7 @@ from time import perf_counter
 
 import numpy as np
 import torch
+from torch.nn.utils.rnn import pad_sequence
 import torchaudio
 
 from src.data.tokenizer import GraphemeTokenizer
@@ -28,6 +29,24 @@ _TEXT_NORMALIZER = GraphemeTokenizer()
 _WAVEFORM_METRIC_SAMPLE_RATE_HZ = 16_000
 _MCD_MFCC_DIM = 13
 _MIN_WAVEFORM_METRIC_SAMPLES = _WAVEFORM_METRIC_SAMPLE_RATE_HZ // 4
+
+
+def _move_eval_module_to_device(module: torch.nn.Module, device: torch.device) -> torch.nn.Module:
+    to_method = getattr(module, "to", None)
+    if callable(to_method):
+        return to_method(device)
+    return module
+
+
+def _call_with_optional_device(fn, /, *args, device: torch.device | None, **kwargs):
+    if device is None:
+        return fn(*args, **kwargs)
+    try:
+        return fn(*args, device=device, **kwargs)
+    except TypeError as error:
+        if "unexpected keyword argument 'device'" not in str(error):
+            raise
+        return fn(*args, **kwargs)
 
 
 def compute_mel_l1(prediction: torch.Tensor, target: torch.Tensor, mel_lens: torch.Tensor) -> float:
@@ -206,14 +225,16 @@ def log_mel_to_waveform(
     n_mels: int,
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
+    device: torch.device | None = None,
 ) -> torch.Tensor:
+    resolved_device = torch.device("cpu") if device is None else device
     if waveform_backend_name == HIFIGAN_TTS_WAVEFORM_BACKEND:
         if mel_backend_name != HIFIGAN_TTS_MEL_BACKEND:
             raise ValueError(
                 "Waveform backend 'hifigan_v3_ljspeech' requires mel backend 'hifigan_v3_ljspeech'"
             )
-        vocoder = _load_hifigan_v3_ljspeech_vocoder()
-        mel = log_mel.transpose(0, 1).unsqueeze(0).detach().cpu()
+        vocoder = _move_eval_module_to_device(_load_hifigan_v3_ljspeech_vocoder(), resolved_device)
+        mel = log_mel.transpose(0, 1).unsqueeze(0).detach().to(resolved_device)
         waveform = vocoder(mel).detach().cpu()
         if waveform.ndim == 3:
             waveform = waveform.squeeze(0)
@@ -225,8 +246,8 @@ def log_mel_to_waveform(
             raise ValueError(
                 "Waveform backend 'speecht5_hifigan' requires mel backend 'speecht5_tts'"
             )
-        vocoder = _load_speecht5_hifigan_vocoder()
-        waveform = vocoder(log_mel.unsqueeze(0).detach().cpu()).detach().cpu()
+        vocoder = _move_eval_module_to_device(_load_speecht5_hifigan_vocoder(), resolved_device)
+        waveform = vocoder(log_mel.unsqueeze(0).detach().to(resolved_device)).detach().cpu()
         if waveform.ndim == 1:
             waveform = waveform.unsqueeze(0)
         return waveform
@@ -275,6 +296,7 @@ def render_mels_to_waveforms(
     n_mels: int,
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
+    device: torch.device | None = None,
 ) -> list[torch.Tensor]:
     return [
         log_mel_to_waveform(
@@ -286,6 +308,7 @@ def render_mels_to_waveforms(
             n_mels=n_mels,
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
+            device=device,
         )
         for mel in trimmed_mels
     ]
@@ -354,6 +377,7 @@ def transcribe_waveforms_with_asr_backend(
     waveforms: list[torch.Tensor],
     sample_rate_hz: int,
     backend_name: str = DEFAULT_TTS_ASR_BACKEND,
+    device: torch.device | None = None,
 ) -> list[str]:
     if backend_name == DEBUG_TTS_ASR_BACKEND:
         return ["" for _ in waveforms]
@@ -361,16 +385,26 @@ def transcribe_waveforms_with_asr_backend(
         raise ValueError(f"Unsupported TTS ASR backend: {backend_name}")
 
     model, backend_sample_rate_hz, labels = _load_torchaudio_wav2vec2_backend()
+    resolved_device = torch.device("cpu") if device is None else device
+    model = _move_eval_module_to_device(model, resolved_device)
+    prepared_waveforms: list[torch.Tensor] = []
+    for waveform in waveforms:
+        mono = waveform.detach().cpu()
+        if mono.ndim == 2:
+            mono = mono.mean(dim=0)
+        if sample_rate_hz != backend_sample_rate_hz:
+            mono = torchaudio.functional.resample(mono, sample_rate_hz, backend_sample_rate_hz)
+        prepared_waveforms.append(mono)
+
+    if not prepared_waveforms:
+        return []
+
+    padded_waveforms = pad_sequence(prepared_waveforms, batch_first=True).to(resolved_device)
     hypotheses: list[str] = []
     with torch.no_grad():
-        for waveform in waveforms:
-            mono = waveform.detach().cpu()
-            if mono.ndim == 2:
-                mono = mono.mean(dim=0)
-            if sample_rate_hz != backend_sample_rate_hz:
-                mono = torchaudio.functional.resample(mono, sample_rate_hz, backend_sample_rate_hz)
-            emissions, _ = model(mono.unsqueeze(0))
-            token_ids = emissions[0].argmax(dim=-1).cpu().tolist()
+        emissions, _ = model(padded_waveforms)
+        for emission in emissions:
+            token_ids = emission.argmax(dim=-1).cpu().tolist()
             hypotheses.append(_TEXT_NORMALIZER.normalize(_decode_torchaudio_ctc_tokens(token_ids, labels)))
     return hypotheses
 
@@ -624,6 +658,7 @@ def summarize_generated_tts_outputs(
     eval_profile: str = TTS_EVAL_PROFILE_FULL,
     reference_waveforms: list[torch.Tensor] | None = None,
     prepared_reference_waveforms_for_metrics: list[torch.Tensor] | None = None,
+    device: torch.device | None = None,
     progress_callback=None,
 ) -> dict[str, object]:
     if eval_profile not in (TTS_EVAL_PROFILE_FAST, TTS_EVAL_PROFILE_FULL):
@@ -639,7 +674,8 @@ def summarize_generated_tts_outputs(
 
     stage_started_at = perf_counter()
     _emit_progress("render_predicted_waveforms", event="start")
-    predicted_waveforms = render_mels_to_waveforms(
+    predicted_waveforms = _call_with_optional_device(
+        render_mels_to_waveforms,
         predicted_mels,
         sample_rate_hz=sample_rate_hz,
         n_fft=n_fft,
@@ -648,13 +684,15 @@ def summarize_generated_tts_outputs(
         n_mels=n_mels,
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
+        device=device,
     )
     _emit_progress("render_predicted_waveforms", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
 
     if eval_profile == TTS_EVAL_PROFILE_FULL and reference_waveforms is None:
         stage_started_at = perf_counter()
         _emit_progress("render_reference_waveforms", event="start")
-        reference_waveforms = render_mels_to_waveforms(
+        reference_waveforms = _call_with_optional_device(
+            render_mels_to_waveforms,
             reference_mels,
             sample_rate_hz=sample_rate_hz,
             n_fft=n_fft,
@@ -663,15 +701,18 @@ def summarize_generated_tts_outputs(
             n_mels=n_mels,
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
+            device=device,
         )
         _emit_progress("render_reference_waveforms", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
 
     stage_started_at = perf_counter()
     _emit_progress("asr_intelligibility", event="start")
-    hypotheses = transcribe_waveforms_with_asr_backend(
+    hypotheses = _call_with_optional_device(
+        transcribe_waveforms_with_asr_backend,
         predicted_waveforms,
         sample_rate_hz=sample_rate_hz,
         backend_name=asr_backend_name,
+        device=device,
     )
     _emit_progress("asr_intelligibility", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
     summary = summarize_tts_intelligibility(references, hypotheses, backend_name=asr_backend_name)
@@ -708,6 +749,7 @@ def save_tts_artifacts(
     limit: int,
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
+    device: torch.device | None = None,
 ) -> int:
     artifact_root.mkdir(parents=True, exist_ok=True)
     manifest: list[dict[str, object]] = []
@@ -724,6 +766,7 @@ def save_tts_artifacts(
             n_mels=n_mels,
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
+            device=device,
         )
         torchaudio.save(str(base_name.with_suffix(".wav")), waveform, sample_rate_hz)
         torch.save({"log_mel": mel}, base_name.with_suffix(".pt"))

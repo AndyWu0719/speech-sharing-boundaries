@@ -1304,6 +1304,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                 mel_backend_name=tts_mel_backend_name,
                 waveform_backend_name=tts_waveform_backend_name,
                 limit=artifact_limit,
+                device=device,
             )
         metric_limit = None if tts_metric_examples <= 0 else tts_metric_examples
         expensive_teacher_forced_trimmed_mels = teacher_forced_trimmed_mels[:metric_limit]
@@ -1323,6 +1324,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
+            device=device,
         )
         generated_tts_summary = summarize_generated_tts_outputs(
             predicted_mels=expensive_trimmed_mels,
@@ -1337,6 +1339,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
+            device=device,
         )
         summary.update(
             {

@@ -10,6 +10,7 @@ from src.evaluation.tts_metrics import (
     render_mels_to_waveforms,
     summarize_generated_tts_outputs,
     summarize_tts_intelligibility,
+    transcribe_waveforms_with_asr_backend,
 )
 
 
@@ -163,6 +164,75 @@ def test_render_mels_to_waveforms_supports_speecht5_hifigan_backend(monkeypatch)
     assert tuple(waveforms[0].shape) == (1, 512)
 
 
+def test_render_mels_to_waveforms_moves_speecht5_hifigan_vocoder_to_requested_device(monkeypatch) -> None:
+    seen_devices: list[torch.device] = []
+
+    class FakeVocoder:
+        def to(self, device):
+            seen_devices.append(device)
+            return self
+
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            return torch.ones(mel.shape[0], 512, device=mel.device)
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
+        lambda: FakeVocoder(),
+        raising=False,
+    )
+
+    waveforms = render_mels_to_waveforms(
+        [torch.zeros(6, 80)],
+        sample_rate_hz=16_000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="speecht5_tts",
+        waveform_backend_name="speecht5_hifigan",
+        device=torch.device("cpu"),
+    )
+
+    assert len(waveforms) == 1
+    assert seen_devices == [torch.device("cpu")]
+
+
+def test_transcribe_waveforms_with_asr_backend_batches_and_uses_requested_device(monkeypatch) -> None:
+    seen_devices: list[torch.device] = []
+    seen_batch_shapes: list[tuple[int, int]] = []
+
+    class FakeAsrModel:
+        def to(self, device):
+            seen_devices.append(device)
+            return self
+
+        def eval(self):
+            return self
+
+        def __call__(self, input_values: torch.Tensor):
+            seen_batch_shapes.append(tuple(input_values.shape))
+            emissions = torch.zeros(input_values.shape[0], 4, 3, device=input_values.device)
+            emissions[:, :, 1] = 1.0
+            return emissions, None
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_torchaudio_wav2vec2_backend",
+        lambda: (FakeAsrModel(), 16_000, ("<blk>", "A", "B")),
+        raising=False,
+    )
+
+    hypotheses = transcribe_waveforms_with_asr_backend(
+        [torch.ones(1, 12), torch.ones(1, 8)],
+        sample_rate_hz=16_000,
+        backend_name="torchaudio_wav2vec2_asr_base_960h",
+        device=torch.device("cpu"),
+    )
+
+    assert hypotheses == ["a", "a"]
+    assert seen_devices == [torch.device("cpu")]
+    assert seen_batch_shapes == [(2, 12)]
+
+
 def test_render_mels_to_waveforms_with_griffin_lim_handles_short_mels() -> None:
     waveforms = render_mels_to_waveforms(
         [torch.zeros(1, 80)],
@@ -192,15 +262,16 @@ def test_summarize_generated_tts_outputs_fast_profile_skips_waveform_objective_m
         n_mels,
         mel_backend_name,
         waveform_backend_name,
+        device=None,
     ):
-        del sample_rate_hz, n_fft, hop_length, win_length, n_mels, mel_backend_name, waveform_backend_name
+        del sample_rate_hz, n_fft, hop_length, win_length, n_mels, mel_backend_name, waveform_backend_name, device
         render_calls.append(len(trimmed_mels))
         return [torch.ones(1, 512) for _ in trimmed_mels]
 
     monkeypatch.setattr("src.evaluation.tts_metrics.render_mels_to_waveforms", fake_render)
     monkeypatch.setattr(
         "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
-        lambda waveforms, sample_rate_hz, backend_name: ["shared content" for _ in waveforms],
+        lambda waveforms, sample_rate_hz, backend_name, device=None: ["shared content" for _ in waveforms],
     )
     monkeypatch.setattr(
         "src.evaluation.tts_metrics.compute_waveform_objective_metrics",

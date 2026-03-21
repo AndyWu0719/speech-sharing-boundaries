@@ -782,6 +782,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
         limit=artifact_limit,
+        device=device,
     )
     _persist_running_eval_summary("saving_artifacts", stage_event="done", tts_artifact_count=float(artifact_count))
 
@@ -798,6 +799,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             n_mels=int(cfg.data.n_mels),
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
+            device=device,
         )
         prepared_reference_waveforms_for_metrics = prepare_reference_waveforms_for_objective_metrics(
             reference_waveforms=reference_waveforms,
@@ -836,6 +838,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         eval_profile=eval_profile,
         reference_waveforms=reference_waveforms,
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
+        device=device,
         progress_callback=_build_summary_progress_callback("teacher_forced"),
     )
     generated_summary = summarize_generated_tts_outputs(
@@ -853,6 +856,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         eval_profile=eval_profile,
         reference_waveforms=reference_waveforms,
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
+        device=device,
         progress_callback=_build_summary_progress_callback("free_running"),
     )
 
