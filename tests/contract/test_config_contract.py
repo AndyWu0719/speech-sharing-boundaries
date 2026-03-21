@@ -350,6 +350,27 @@ def test_unified_u3_full_alignment_experiment_leaves_compose() -> None:
     assert eval_cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
 
 
+def test_unified_u3_tts_calibration_surface_composes() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share_tts_calibration",
+        "trainer=phasea_unified_speecht5_u3_tts_calibration",
+        "experiment=phasea_unified_speecht5_u3_full_share_tts_calibration",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u3_full_share"
+    assert cfg.model.name == "unified_speecht5_u3_full_share"
+    assert cfg.model.freeze_backbone is True
+    assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
+    assert cfg.data.tts.reference_mode == "same_speaker_audio"
+    assert cfg.data.tts.speaker_embedding_cache_dir not in (None, "", "null")
+    assert cfg.trainer.learning_rate == pytest.approx(5.0e-4)
+    assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_tts_calibration"
+    assert cfg.experiment.training_modalities == "tts"
+    assert cfg.experiment.eval_modalities == "tts"
+
+
 def test_tts_speecht5_warmstart_a1_leaves_compose_with_tts_task() -> None:
     cfg = compose_config(
         "task=tts_only",

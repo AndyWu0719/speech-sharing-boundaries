@@ -1,0 +1,20 @@
+name: phasea_unified_speecht5_u3_full_share_tts_calibration
+dry_run: false
+training_modalities: tts
+eval_modalities: tts
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 16
+tts_eval_profile: full
+tts_waveform_backend: speecht5_hifigan
+tts_intelligibility_backend: torchaudio_wav2vec2_asr_base_960h
+resume_from_checkpoint: false
+readout_steps: [250, 500, 1000, 2000]
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 1
+asr_decode_examples: 0
+compute_asr_beam_metrics: false
+tts_metric_examples: 0
+tts_save_artifacts: true

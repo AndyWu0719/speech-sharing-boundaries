@@ -1,0 +1,11 @@
+max_steps: 100000
+precision: bf16
+ddp_backend: nccl
+gradient_clip_norm: 1.0
+learning_rate: 0.0005
+weight_decay: 0.01
+log_every_n_steps: 100
+lr_scheduler: linear_warmup_cosine_decay
+warmup_steps: 2000
+min_learning_rate: 0.00005
+data_seed: 1337

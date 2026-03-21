@@ -364,7 +364,7 @@ def test_unified_speecht5_u3_full_share_asr_route_train_smoke(
     assert summary["training_modalities"] == "asr"
 
 
-def test_unified_speecht5_u3_full_share_tts_only_freeze_scope_excludes_removed_discrete_speaker_modules(
+def test_unified_speecht5_u3_full_share_tts_only_freeze_scope_keeps_decoder_prenet_and_postnet_trainable(
     patch_fake_u3_speecht5: None,
 ) -> None:
     cfg = _compose_u3_cfg(
@@ -374,13 +374,16 @@ def test_unified_speecht5_u3_full_share_tts_only_freeze_scope_excludes_removed_d
     model = UnifiedTask(cfg).build_model()
     trainable_names = {name for name, parameter in model.named_parameters() if parameter.requires_grad}
 
-    assert model.trainable_modules == ("tts_model.speech_decoder_postnet",)
+    assert model.trainable_modules == (
+        "tts_model.speecht5.decoder.prenet",
+        "tts_model.speech_decoder_postnet",
+    )
     assert model.future_unfreeze_modules == (
+        "shared_wrapped_decoder",
         "shared_wrapped_encoder",
         "tts_model.speecht5.encoder.prenet",
-        "tts_model.speecht5.decoder",
-        "tts_model.speech_decoder_prenet",
     )
+    assert any(name.startswith("tts_model.speecht5.decoder.prenet") for name in trainable_names)
     assert any(name.startswith("tts_model.speech_decoder_postnet") for name in trainable_names)
     assert not any(name.startswith("tts_speaker_embedding") for name in trainable_names)
 
