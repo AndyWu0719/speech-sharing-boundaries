@@ -414,6 +414,28 @@ def test_unified_speecht5_u3_full_share_tts_requires_ref_audio_and_ignores_speak
     assert torch.equal(generated_a["predicted_mel_lens"], generated_b["predicted_mel_lens"])
 
 
+def test_unified_speecht5_u3_full_share_prefers_cached_speaker_embeddings_over_online_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+    patch_fake_u3_speecht5: None,
+) -> None:
+    cfg = _compose_u3_cfg()
+    model = UnifiedTask(cfg).build_model()
+
+    monkeypatch.setattr(
+        "src.models.baselines.speaker_embeddings.compute_continuous_speaker_embeddings",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("online speaker extraction should be bypassed")),
+    )
+
+    batch = _fake_tts_batch()
+    batch.speaker_embedding = torch.full((1, 4), 2.5, dtype=torch.float32)
+
+    forward = model.forward_tts(batch)
+    generated = model.generate_tts(batch)
+
+    assert forward["mel"].shape[0] == 1
+    assert generated["mel"].shape[0] == 1
+
+
 def test_unified_speecht5_u3_full_share_tts_route_train_smoke_uses_ref_audio(
     monkeypatch: pytest.MonkeyPatch,
     patch_fake_u3_speecht5: None,

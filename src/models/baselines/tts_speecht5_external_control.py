@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from src.data.tokenizer import GraphemeTokenizer
-from src.models.baselines.speaker_embeddings import compute_continuous_speaker_embeddings
+from src.models.baselines.speaker_embeddings import resolve_speaker_embeddings
 from src.models.baselines.tts_speecht5_common import prepare_speecht5_spectrogram_labels
 
 
@@ -67,13 +67,18 @@ class SpeechT5ExternalControlModel(nn.Module):
     def _speaker_embeddings(
         self,
         *,
+        speaker_embedding: torch.Tensor | None,
         ref_audio: torch.Tensor | None,
         ref_audio_lens: torch.Tensor | None,
         device: torch.device,
     ) -> torch.Tensor:
-        if ref_audio is None:
-            raise ValueError("SpeechT5 external control evaluation requires ref_audio for continuous speaker conditioning")
-        return compute_continuous_speaker_embeddings(
+        if speaker_embedding is None and ref_audio is None:
+            raise ValueError(
+                "SpeechT5 external control evaluation requires ref_audio or cached speaker_embedding "
+                "for continuous speaker conditioning"
+            )
+        return resolve_speaker_embeddings(
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_audio_lens=ref_audio_lens,
             sample_rate_hz=self.sample_rate_hz,
@@ -89,6 +94,7 @@ class SpeechT5ExternalControlModel(nn.Module):
         text_lens: torch.Tensor,
         mel_lens: torch.Tensor | None,
         speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
         ref_audio: torch.Tensor | None = None,
         ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
@@ -101,6 +107,7 @@ class SpeechT5ExternalControlModel(nn.Module):
         device = text_tokens.device
         encoded = self._tokenize_text(text_tokens, text_lens, device)
         speaker_embeddings = self._speaker_embeddings(
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_audio_lens=ref_audio_lens,
             device=device,
@@ -129,6 +136,7 @@ class SpeechT5ExternalControlModel(nn.Module):
         text_tokens: torch.Tensor,
         text_lens: torch.Tensor,
         speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
         ref_audio: torch.Tensor | None = None,
         ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
@@ -139,6 +147,7 @@ class SpeechT5ExternalControlModel(nn.Module):
         device = text_tokens.device
         encoded = self._tokenize_text(text_tokens, text_lens, device)
         speaker_embeddings = self._speaker_embeddings(
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_audio_lens=ref_audio_lens,
             device=device,

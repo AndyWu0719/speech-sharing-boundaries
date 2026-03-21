@@ -7,6 +7,7 @@ import torch
 import torchaudio
 from hydra import compose, initialize_config_dir
 
+from src.data.collators import TTSCollator
 from src.data.libritts import LibriTTSDataset
 from src.data.tokenizer import GraphemeTokenizer
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
@@ -110,6 +111,46 @@ def test_libritts_same_speaker_audio_raises_early_if_no_valid_references_remain(
             reference_splits=("train-clean-100",),
             exclude_manifest=manifest_path,
         )
+
+
+def test_libritts_same_speaker_audio_loads_cached_speaker_embeddings_from_reference_path(tmp_path: Path) -> None:
+    corpus_root = _build_same_speaker_reference_libritts(tmp_path / "libritts")
+    cache_root = tmp_path / "speaker_cache"
+    cached_vectors = {
+        "41_12_000001": torch.full((1, 8), 0.1),
+        "41_12_000002": torch.full((1, 8), 0.2),
+        "42_15_000001": torch.full((1, 8), 0.3),
+        "42_15_000002": torch.full((1, 8), 0.4),
+    }
+    for utterance_id, embedding in cached_vectors.items():
+        speaker_id, chapter_id, *_ = utterance_id.split("_")
+        cache_path = cache_root / "train-clean-100" / speaker_id / chapter_id / f"{utterance_id}.pt"
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"speaker_embedding": embedding}, cache_path)
+
+    dataset = LibriTTSDataset(
+        corpus_root,
+        split="train-clean-100",
+        sample_rate_hz=16000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend="speecht5_tts",
+        reference_mode="same_speaker_audio",
+        reference_splits=("train-clean-100",),
+        speaker_embedding_cache_dir=cache_root,
+    )
+
+    item = dataset[0]
+
+    assert item.utterance_id == "41_12_000001"
+    assert item.speaker_embedding is not None
+    assert torch.allclose(item.speaker_embedding, cached_vectors["41_12_000002"].squeeze(0))
+
+    batch = TTSCollator(GraphemeTokenizer())([dataset[0], dataset[1]])
+    assert batch.speaker_embedding is not None
+    assert batch.speaker_embedding.shape == (2, 8)
 
 
 def test_run_external_speecht5_control_eval_reports_diagnostics(monkeypatch, tmp_path: Path) -> None:
@@ -297,6 +338,86 @@ def test_external_speecht5_control_teacher_forced_labels_align_to_reduction_fact
     assert fake_model.last_labels.shape[1] == 6
     assert torch.all(fake_model.last_labels[:, 5:, :] == -100.0)
     assert output["mel"].shape == mel.shape
+
+
+def test_external_speecht5_control_prefers_cached_speaker_embeddings_over_online_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProcessor:
+        def __call__(self, *, text, return_tensors, padding):
+            assert return_tensors == "pt"
+            assert padding is True
+            batch_size = len(text)
+            return {
+                "input_ids": torch.ones(batch_size, 4, dtype=torch.long),
+                "attention_mask": torch.ones(batch_size, 4, dtype=torch.long),
+            }
+
+    class FakeSpeechT5Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = SimpleNamespace(reduction_factor=2)
+            self.last_speaker_embeddings = None
+
+        def eval(self):
+            return self
+
+        def to(self, device):
+            return self
+
+        def forward(
+            self,
+            *,
+            input_ids: torch.Tensor,
+            attention_mask: torch.Tensor,
+            speaker_embeddings: torch.Tensor,
+            labels: torch.Tensor,
+            return_dict: bool,
+        ):
+            assert return_dict is True
+            self.last_speaker_embeddings = speaker_embeddings.detach().cpu()
+            return SimpleNamespace(
+                spectrogram=torch.zeros(labels.shape[0], labels.shape[1], labels.shape[2], device=labels.device),
+                loss=torch.tensor(0.25, device=labels.device),
+            )
+
+    fake_model = FakeSpeechT5Model()
+    monkeypatch.setattr(
+        "src.models.baselines.tts_speecht5_external_control._load_external_speecht5_processor",
+        lambda: FakeProcessor(),
+    )
+    monkeypatch.setattr(
+        "src.models.baselines.tts_speecht5_external_control._load_external_speecht5_model",
+        lambda: fake_model,
+    )
+    monkeypatch.setattr(
+        "src.models.baselines.speaker_embeddings.compute_continuous_speaker_embeddings",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("online speaker extraction should be bypassed")),
+    )
+
+    model = SpeechT5ExternalControlModel(
+        grapheme_tokenizer=GraphemeTokenizer(),
+        speaker_embedding_backend="wavlm_base_plus_sv",
+        speaker_embedding_dim=8,
+        sample_rate_hz=16000,
+    )
+    mel = torch.randn(1, 5, 80)
+    cached_speaker_embedding = torch.full((1, 8), 1.25)
+    output = model(
+        text_tokens=torch.tensor([[1, 2, 3]], dtype=torch.long),
+        text_lens=torch.tensor([3], dtype=torch.long),
+        mel=mel,
+        mel_lens=torch.tensor([5], dtype=torch.long),
+        speaker_id=torch.tensor([1], dtype=torch.long),
+        speaker_embedding=cached_speaker_embedding,
+    )
+
+    assert output["mel"].shape == mel.shape
+    assert fake_model.last_speaker_embeddings is not None
+    assert torch.allclose(
+        fake_model.last_speaker_embeddings,
+        torch.nn.functional.normalize(cached_speaker_embedding, dim=-1),
+    )
 
 
 def test_tts_faithful_u3_teacher_forced_labels_align_to_reduction_factor(monkeypatch) -> None:

@@ -4,7 +4,7 @@ import torch
 from torch import nn
 
 from src.data.batch_types import TTSBatch
-from src.models.baselines.speaker_embeddings import compute_continuous_speaker_embeddings
+from src.models.baselines.speaker_embeddings import resolve_speaker_embeddings
 from src.models.unified.canonical_utils import build_model_metadata
 from src.models.unified.speecht5_official_base import load_converted_official_base_module_bundle
 from src.models.unified.speecht5_u_full import UnifiedSpeechT5UFullModel
@@ -136,11 +136,13 @@ class UnifiedSpeechT5U3FullShareModel(UnifiedSpeechT5UFullModel):
         self.tts_model.speech_decoder_postnet.load_state_dict(component_states["speech_decoder_postnet"], strict=True)
 
     def _resolve_tts_speaker_embeddings(self, batch: TTSBatch) -> torch.Tensor:
-        if batch.ref_audio is None:
+        if batch.speaker_embedding is None and batch.ref_audio is None:
             raise ValueError(
-                "Unified SpeechT5 U3 full-share TTS route requires ref_audio for SpeechT5-style continuous speaker conditioning"
+                "Unified SpeechT5 U3 full-share TTS route requires ref_audio or cached speaker_embedding "
+                "for SpeechT5-style continuous speaker conditioning"
             )
-        return compute_continuous_speaker_embeddings(
+        return resolve_speaker_embeddings(
+            speaker_embedding=batch.speaker_embedding,
             ref_audio=batch.ref_audio,
             ref_audio_lens=batch.ref_audio_lens,
             sample_rate_hz=self.sample_rate_hz,

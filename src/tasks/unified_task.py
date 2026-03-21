@@ -361,6 +361,7 @@ def _move_asr_metadata(metadata: ASRBatchMetadata, device: torch.device) -> ASRB
 
 
 def _move_tts_batch(batch: TTSBatch, device: torch.device) -> TTSBatch:
+    speaker_embedding = None if batch.speaker_embedding is None else batch.speaker_embedding.to(device)
     ref_audio = None if batch.ref_audio is None else batch.ref_audio.to(device)
     ref_audio_lens = None if batch.ref_audio_lens is None else batch.ref_audio_lens.to(device)
     ref_mel = None if batch.ref_mel is None else batch.ref_mel.to(device)
@@ -371,6 +372,7 @@ def _move_tts_batch(batch: TTSBatch, device: torch.device) -> TTSBatch:
         mel=batch.mel.to(device),
         mel_lens=batch.mel_lens.to(device),
         speaker_id=batch.speaker_id.to(device),
+        speaker_embedding=speaker_embedding,
         texts=batch.texts,
         ref_audio=ref_audio,
         ref_audio_lens=ref_audio_lens,
@@ -1084,6 +1086,8 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     checkpoint_path = resolve_unified_checkpoint_path(cfg)
     if checkpoint_path is None:
         raise ValueError("Unified evaluation requires experiment.checkpoint_path")
+    if bool(cfg.experiment.get("dry_run", False)):
+        return {"status": "dry_run", "checkpoint_path": str(checkpoint_path)}
     if _secondary_worker():
         return {"status": "worker_idle", "checkpoint_path": str(checkpoint_path)}
 

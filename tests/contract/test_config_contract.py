@@ -226,6 +226,7 @@ def test_tts_speecht5_external_control_eval_leaf_composes() -> None:
     assert cfg.data.mel_backend == "speecht5_tts"
     assert cfg.data.reference_mode == "same_speaker_audio"
     assert list(cfg.data.reference_splits) == ["train-clean-100"]
+    assert cfg.data.speaker_embedding_cache_dir in (None, "null")
     assert cfg.model.name == "tts_speecht5_external_control"
     assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
     assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
@@ -246,6 +247,7 @@ def test_tts_speecht5_faithful_u3_leaves_compose_with_tts_task() -> None:
     assert cfg.data.sample_rate_hz == 16000
     assert cfg.data.mel_backend == "speecht5_tts"
     assert cfg.data.reference_mode == "same_speaker_audio"
+    assert cfg.data.speaker_embedding_cache_dir in (None, "null")
     assert cfg.model.name == "tts_speecht5_faithful_u3"
     assert cfg.model.reduction_factor == 2
     assert cfg.model.use_guided_attention_loss is True
@@ -272,6 +274,80 @@ def test_tts_speecht5_faithful_u3_model_builds_with_guided_attention_and_paramet
     assert getattr(model, "uses_guided_attention_loss", False) is True
     assert getattr(model, "uses_native_train_loss", False) is True
     assert get_model_spec("tts_speecht5_faithful_u3").family == "tts_only"
+
+
+def test_tts_speecht5_faithful_u3_full_alignment_data_leaf_composes_with_canonical_cache() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_clean100_holdout_repair_u3_full_alignment",
+        "model=tts_speecht5_faithful_u3",
+        "trainer=phasea_tts_repair",
+        "experiment=phasea_tts_repair_u3_eval",
+    )
+
+    assert cfg.data.dataset_name == "libritts_phasea_clean100_holdout_repair_u3_full_alignment"
+    assert cfg.data.reference_mode == "same_speaker_audio"
+    assert list(cfg.data.reference_splits) == ["train-clean-100"]
+    assert cfg.data.speaker_embedding_cache_dir == (
+        "/data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R"
+    )
+
+
+def test_tts_speecht5_faithful_u3_full_alignment_repair_leaf_composes_with_canonical_cache() -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_repair_u3_full_alignment",
+        "model=tts_speecht5_faithful_u3",
+        "trainer=phasea_tts_repair",
+        "experiment=phasea_tts_repair_u3_eval",
+    )
+
+    assert cfg.data.dataset_name == "libritts_repair_u3_full_alignment"
+    assert cfg.data.reference_mode == "same_speaker_audio"
+    assert list(cfg.data.reference_splits) == ["train-clean-100"]
+    assert cfg.data.speaker_embedding_cache_dir == (
+        "/data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R"
+    )
+
+
+def test_unified_u3_full_alignment_data_leaf_composes_with_canonical_cache() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful",
+        "experiment=phasea_unified_speecht5_u3_full_share",
+    )
+
+    assert cfg.data.dataset_name == "unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment"
+    assert cfg.data.tts.reference_mode == "same_speaker_audio"
+    assert list(cfg.data.tts.reference_splits) == ["train-clean-100"]
+    assert cfg.data.tts.speaker_embedding_cache_dir == (
+        "/data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R"
+    )
+
+
+def test_unified_u3_full_alignment_experiment_leaves_compose() -> None:
+    train_cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful",
+        "experiment=phasea_unified_speecht5_u3_full_share_full_alignment",
+    )
+    eval_cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful",
+        "experiment=phasea_unified_speecht5_u3_full_share_full_alignment_eval",
+    )
+
+    assert train_cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_full_alignment"
+    assert list(train_cfg.experiment.readout_steps) == [500, 1000, 2000]
+    assert eval_cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_full_alignment_eval"
+    assert eval_cfg.experiment.tts_eval_profile == "fast"
+    assert eval_cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
 
 
 def test_tts_speecht5_warmstart_a1_leaves_compose_with_tts_task() -> None:

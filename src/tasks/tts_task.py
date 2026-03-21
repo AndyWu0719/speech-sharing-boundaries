@@ -62,6 +62,7 @@ def _resolve_device() -> torch.device:
 
 
 def _move_tts_batch(batch, device: torch.device):
+    speaker_embedding = None if batch.speaker_embedding is None else batch.speaker_embedding.to(device)
     ref_audio = None if batch.ref_audio is None else batch.ref_audio.to(device)
     ref_audio_lens = None if batch.ref_audio_lens is None else batch.ref_audio_lens.to(device)
     ref_mel = None if batch.ref_mel is None else batch.ref_mel.to(device)
@@ -72,6 +73,7 @@ def _move_tts_batch(batch, device: torch.device):
         mel=batch.mel.to(device),
         mel_lens=batch.mel_lens.to(device),
         speaker_id=batch.speaker_id.to(device),
+        speaker_embedding=speaker_embedding,
         texts=batch.texts,
         ref_audio=ref_audio,
         ref_audio_lens=ref_audio_lens,
@@ -345,6 +347,8 @@ class TTSTask:
             "ref_mel_lens": batch.ref_mel_lens,
             "mel": batch.mel,
         }
+        if batch.speaker_embedding is not None:
+            model_kwargs["speaker_embedding"] = batch.speaker_embedding
         if getattr(model, "uses_processor_texts", False):
             if batch.texts is None:
                 raise ValueError(f"{type(model).__name__} requires raw texts in TTSBatch.texts")
@@ -364,6 +368,8 @@ class TTSTask:
             if self.cfg.model.get("max_speech_positions") in (None, "", "null")
             else int(self.cfg.model.max_speech_positions),
         }
+        if batch.speaker_embedding is not None:
+            model_kwargs["speaker_embedding"] = batch.speaker_embedding
         if getattr(model, "uses_processor_texts", False):
             if batch.texts is None:
                 raise ValueError(f"{type(model).__name__} requires raw texts in TTSBatch.texts")

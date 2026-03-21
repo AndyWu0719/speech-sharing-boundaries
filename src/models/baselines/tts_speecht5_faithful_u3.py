@@ -5,7 +5,7 @@ import math
 import torch
 from torch import nn
 
-from src.models.baselines.speaker_embeddings import compute_continuous_speaker_embeddings
+from src.models.baselines.speaker_embeddings import resolve_speaker_embeddings
 from src.models.baselines.tts_speecht5_common import lengths_to_attention_mask, prepare_speecht5_spectrogram_labels
 
 
@@ -92,13 +92,18 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
     def _speaker_embeddings(
         self,
         *,
+        speaker_embedding: torch.Tensor | None,
         ref_audio: torch.Tensor | None,
         ref_audio_lens: torch.Tensor | None,
         device: torch.device,
     ) -> torch.Tensor:
-        if ref_audio is None:
-            raise ValueError("U3 SpeechT5-faithful TTS requires ref_audio for continuous speaker conditioning")
-        return compute_continuous_speaker_embeddings(
+        if speaker_embedding is None and ref_audio is None:
+            raise ValueError(
+                "U3 SpeechT5-faithful TTS requires ref_audio or cached speaker_embedding "
+                "for continuous speaker conditioning"
+            )
+        return resolve_speaker_embeddings(
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_audio_lens=ref_audio_lens,
             sample_rate_hz=self.sample_rate_hz,
@@ -127,6 +132,7 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
         text_lens: torch.Tensor,
         mel_lens: torch.Tensor | None,
         speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
         ref_audio: torch.Tensor | None = None,
         ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
@@ -138,6 +144,7 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
             raise ValueError("U3 SpeechT5-faithful TTS forward requires mel and mel_lens")
         attention_mask = lengths_to_attention_mask(text_lens, max_length=text_tokens.shape[1])
         speaker_embeddings = self._speaker_embeddings(
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_audio_lens=ref_audio_lens,
             device=text_tokens.device,
@@ -164,6 +171,7 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
         text_tokens: torch.Tensor,
         text_lens: torch.Tensor,
         speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
         ref_audio: torch.Tensor | None = None,
         ref_audio_lens: torch.Tensor | None = None,
         ref_mel: torch.Tensor | None = None,
@@ -173,6 +181,7 @@ class TTSSpeechT5FaithfulU3Model(nn.Module):
         del speaker_id, ref_mel, ref_mel_lens
         attention_mask = lengths_to_attention_mask(text_lens, max_length=text_tokens.shape[1])
         speaker_embeddings = self._speaker_embeddings(
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_audio_lens=ref_audio_lens,
             device=text_tokens.device,

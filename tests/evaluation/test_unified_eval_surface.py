@@ -437,3 +437,17 @@ def test_unified_eval_emits_anchor_comparable_tts_fields_and_keeps_legacy_free_r
     assert summary["tts_asr_wer"] == 0.44
     assert summary["tts_asr_cer"] == 0.55
     assert summary["tts_generated_examples"] == 2.0
+
+
+def test_unified_eval_dry_run_short_circuits_before_checkpoint_load(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(tmp_path, "experiment.dry_run=true")
+
+    def _unexpected_load_unified_checkpoint(*args, **kwargs):
+        raise AssertionError("dry-run unified eval should not load checkpoint or build eval state")
+
+    monkeypatch.setattr("src.tasks.unified_task.load_unified_checkpoint", _unexpected_load_unified_checkpoint)
+
+    summary = run_unified_evaluation(cfg)
+
+    assert summary["status"] == "dry_run"
+    assert summary["checkpoint_path"] == str(cfg.experiment.checkpoint_path)

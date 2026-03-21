@@ -1,0 +1,45 @@
+dataset_name: unified_phasea_clean100_holdout_a1_aligned_u3_full_alignment
+asr:
+  dataset_name: librispeech_phasea_clean100_devclean
+  dataset_root: null
+  eval_dataset_root: null
+  split: train-clean-100
+  eval_split: dev-clean
+  sample_rate_hz: 16000
+  batch_size: 4
+  num_workers: 4
+  max_speakers: null
+  n_fft: 400
+  hop_length: 160
+  win_length: 400
+  n_mels: 80
+  eval_protocol: heldout_dev_clean_decode
+tts:
+  dataset_name: libritts_phasea_clean100_holdout_repair_u3_full_alignment
+  dataset_root: null
+  eval_dataset_root: null
+  split: train-clean-100
+  eval_split: eval-heldout
+  holdout_manifest: data/manifests/libritts_train_clean_100_phasea_holdout.tsv
+  sample_rate_hz: 16000
+  batch_size: 4
+  num_workers: 4
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 4
+  n_fft: 1024
+  hop_length: 256
+  win_length: 1024
+  n_mels: 80
+  mel_backend: speecht5_tts
+  speecht5_processor_name_or_path: microsoft/speecht5_tts
+  speecht5_local_files_only: true
+  speecht5_cache_dir: null
+  mel_cache_dir: null
+  speaker_embedding_cache_dir: /data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R
+  max_mel_frames: 2560
+  overlength_policy: filter
+  reference_mode: same_speaker_audio
+  reference_splits: [train-clean-100]
+  holdout_protocol: speaker_preserving_utterance_holdout
+  speaker_id_mode: stable_corpus_id

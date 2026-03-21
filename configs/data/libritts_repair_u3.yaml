@@ -9,6 +9,7 @@ hop_length: 256
 win_length: 1024
 n_mels: 80
 mel_backend: speecht5_tts
+speaker_embedding_cache_dir: null
 max_mel_frames: 2560
 overlength_policy: filter
 reference_mode: same_speaker_audio

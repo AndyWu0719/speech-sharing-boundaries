@@ -23,6 +23,7 @@ def test_tts_batch_field_contract_is_frozen() -> None:
         "mel",
         "mel_lens",
         "speaker_id",
+        "speaker_embedding",
         "texts",
         "ref_audio",
         "ref_audio_lens",
@@ -50,6 +51,21 @@ def test_tts_batch_allows_missing_reference_conditioning() -> None:
 
     assert batch.ref_audio is None
     assert batch.ref_mel is None
+    assert batch.speaker_embedding is None
+
+
+def test_tts_batch_allows_cached_speaker_embeddings_without_reference_audio() -> None:
+    speaker_embedding = torch.zeros(1, 512)
+    batch = TTSBatch(
+        text_tokens=torch.zeros(1, 2),
+        text_lens=torch.tensor([2]),
+        mel=torch.zeros(1, 3, 80),
+        mel_lens=torch.tensor([3]),
+        speaker_id=torch.tensor([0]),
+        speaker_embedding=speaker_embedding,
+    )
+
+    assert batch.speaker_embedding is speaker_embedding
 
 
 @pytest.mark.parametrize(

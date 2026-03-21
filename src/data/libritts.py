@@ -56,6 +56,7 @@ class LibriTTSItem:
     mel: torch.Tensor
     speaker_id: int
     speaker_key: str
+    speaker_embedding: torch.Tensor | None
     ref_audio: torch.Tensor | None
     ref_mel: torch.Tensor | None
 
@@ -100,8 +101,6 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.max_speakers = max_speakers
         self.speaker_id_mode = speaker_id_mode
         self.exclude_utterance_ids = self._load_excluded_utterance_ids(exclude_manifest)
-        # Cache directories are scaffolded for U4 acceleration planning. This batch only records the
-        # contract; dataset semantics remain unchanged until cache population/lookup is explicitly added.
         self.mel_cache_dir = None if mel_cache_dir in (None, "", "null") else Path(mel_cache_dir)
         self.speaker_embedding_cache_dir = (
             None if speaker_embedding_cache_dir in (None, "", "null") else Path(speaker_embedding_cache_dir)
@@ -370,6 +369,37 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
     def __len__(self) -> int:
         return len(self.items)
 
+    def _speaker_embedding_cache_path(self, audio_path: Path) -> Path:
+        if self.speaker_embedding_cache_dir is None:
+            raise ValueError("speaker_embedding_cache_dir is not configured")
+        relative_path = audio_path.relative_to(self.root)
+        return self.speaker_embedding_cache_dir / relative_path.with_suffix(".pt")
+
+    def _load_cached_speaker_embedding(self, audio_path: Path) -> torch.Tensor:
+        cache_path = self._speaker_embedding_cache_path(audio_path)
+        if not cache_path.exists():
+            raise FileNotFoundError(
+                "LibriTTS speaker embedding cache is missing the expected file for "
+                f"{audio_path}: {cache_path}"
+            )
+        payload = torch.load(cache_path, map_location="cpu")
+        if isinstance(payload, dict):
+            payload = payload.get("speaker_embedding", payload.get("embedding", payload))
+        if not isinstance(payload, torch.Tensor):
+            raise TypeError(f"Speaker embedding cache entry must be a torch.Tensor, received {type(payload).__name__}")
+        embedding = payload.detach().cpu().float()
+        if embedding.ndim == 2:
+            if embedding.shape[0] != 1:
+                raise ValueError(
+                    f"Speaker embedding cache entry must have shape [dim] or [1, dim], received {tuple(embedding.shape)}"
+                )
+            embedding = embedding.squeeze(0)
+        if embedding.ndim != 1:
+            raise ValueError(
+                f"Speaker embedding cache entry must have shape [dim] or [1, dim], received {tuple(embedding.shape)}"
+            )
+        return embedding
+
     def __getitem__(self, index: int) -> LibriTTSItem:
         speaker_key, audio_path, text = self.items[index]
         utterance_id = audio_path.stem
@@ -388,12 +418,15 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             )["input_values"].squeeze(0)
         else:
             mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
+        reference_audio_path: Path | None = None
         ref_audio: torch.Tensor | None = None
         ref_mel: torch.Tensor | None = None
         if self.reference_mode == "audio":
+            reference_audio_path = audio_path
             ref_audio = audio
         elif self.reference_mode == "same_speaker_audio":
             reference_path = self._select_same_speaker_reference_path(speaker_key=speaker_key, utterance_id=utterance_id)
+            reference_audio_path = reference_path
             reference_audio, reference_sample_rate_hz = torchaudio.load(reference_path)
             reference_audio = reference_audio.mean(dim=0)
             if reference_sample_rate_hz != self.sample_rate_hz:
@@ -408,12 +441,22 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         elif self.reference_mode != "none":
             raise ValueError(f"Unsupported LibriTTS reference mode: {self.reference_mode}")
 
+        speaker_embedding = None
+        if self.speaker_embedding_cache_dir is not None:
+            if reference_audio_path is None:
+                raise ValueError(
+                    "LibriTTS speaker_embedding_cache_dir requires an audio-based reference_mode "
+                    f"(received {self.reference_mode!r})"
+                )
+            speaker_embedding = self._load_cached_speaker_embedding(reference_audio_path)
+
         return LibriTTSItem(
             utterance_id=utterance_id,
             text=text,
             mel=mel,
             speaker_id=self.speaker_to_id[speaker_key],
             speaker_key=speaker_key,
+            speaker_embedding=speaker_embedding,
             ref_audio=ref_audio,
             ref_mel=ref_mel,
         )

@@ -9,6 +9,7 @@ import torchaudio
 
 DEFAULT_SPEAKER_EMBEDDING_BACKEND = "wavlm_base_plus_sv"
 DEBUG_SPEAKER_EMBEDDING_BACKEND = "debug_constant"
+MIN_WAVLM_SPEAKER_EMBEDDING_SAMPLES = 6400
 
 
 @lru_cache(maxsize=1)
@@ -50,6 +51,8 @@ def compute_continuous_speaker_embeddings(
         clipped = waveform[: int(length.item())]
         if sample_rate_hz != target_sample_rate_hz:
             clipped = torchaudio.functional.resample(clipped, sample_rate_hz, target_sample_rate_hz)
+        if clipped.numel() < MIN_WAVLM_SPEAKER_EMBEDDING_SAMPLES:
+            clipped = F.pad(clipped, (0, MIN_WAVLM_SPEAKER_EMBEDDING_SAMPLES - clipped.numel()))
         audio_examples.append(clipped)
 
     features = feature_extractor(
@@ -71,3 +74,35 @@ def compute_continuous_speaker_embeddings(
             f"expected {target_dim}"
         )
     return embeddings
+
+
+def resolve_speaker_embeddings(
+    *,
+    speaker_embedding: torch.Tensor | None,
+    ref_audio: torch.Tensor | None,
+    ref_audio_lens: torch.Tensor | None,
+    sample_rate_hz: int,
+    backend_name: str,
+    target_dim: int,
+    device: torch.device,
+) -> torch.Tensor:
+    if speaker_embedding is not None:
+        resolved = speaker_embedding.to(device=device, dtype=torch.float32)
+        if resolved.ndim != 2:
+            raise ValueError(
+                "Cached speaker embeddings must have shape [batch, dim] when provided to the model, "
+                f"received {tuple(resolved.shape)}"
+            )
+        if resolved.shape[-1] != target_dim:
+            raise ValueError(
+                f"Cached speaker embedding dimension {resolved.shape[-1]} does not match expected {target_dim}"
+            )
+        return F.normalize(resolved, dim=-1)
+    return compute_continuous_speaker_embeddings(
+        ref_audio=ref_audio,
+        ref_audio_lens=ref_audio_lens,
+        sample_rate_hz=sample_rate_hz,
+        backend_name=backend_name,
+        target_dim=target_dim,
+        device=device,
+    )
