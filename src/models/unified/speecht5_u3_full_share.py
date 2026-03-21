@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import torch
 from torch import nn
 
+from src.data.batch_types import TTSBatch
+from src.models.baselines.speaker_embeddings import compute_continuous_speaker_embeddings
 from src.models.unified.canonical_utils import build_model_metadata
 from src.models.unified.speecht5_official_base import load_converted_official_base_module_bundle
 from src.models.unified.speecht5_u_full import UnifiedSpeechT5UFullModel
@@ -19,6 +22,7 @@ def _resolve_asr_text_decoder_postnet(asr_model: nn.Module) -> nn.Module:
 
 class UnifiedSpeechT5U3FullShareModel(UnifiedSpeechT5UFullModel):
     uses_faithful_official_base_init = True
+    uses_continuous_speaker_conditioning = True
 
     def __init__(
         self,
@@ -33,6 +37,7 @@ class UnifiedSpeechT5U3FullShareModel(UnifiedSpeechT5UFullModel):
         sample_rate_hz: int,
         tts_num_speakers: int,
         tts_speaker_embedding_dim: int,
+        speaker_embedding_backend: str,
         freeze_backbone: bool,
         trainable_modules: tuple[str, ...],
         future_unfreeze_modules: tuple[str, ...],
@@ -68,6 +73,9 @@ class UnifiedSpeechT5U3FullShareModel(UnifiedSpeechT5UFullModel):
             tts_max_speech_positions=tts_max_speech_positions,
             official_base_converted_dir=official_base_converted_dir,
         )
+        self.speaker_embedding_backend = speaker_embedding_backend
+        del self.tts_speaker_embedding
+        del self.tts_speaker_embedding_projection
         component_states, metadata = load_converted_official_base_module_bundle(
             self.official_base_converted_dir,
             repo_id=self.official_base_repo_id,
@@ -112,8 +120,6 @@ class UnifiedSpeechT5U3FullShareModel(UnifiedSpeechT5UFullModel):
                 self.tts_model.speecht5.encoder.prenet,
                 self.tts_model.speecht5.decoder.prenet,
                 self.tts_model.speech_decoder_postnet,
-                self.tts_speaker_embedding,
-                self.tts_speaker_embedding_projection,
             ),
             has_acoustic_latent=False,
         )
@@ -128,3 +134,17 @@ class UnifiedSpeechT5U3FullShareModel(UnifiedSpeechT5UFullModel):
         self.tts_model.speecht5.encoder.prenet.load_state_dict(component_states["text_encoder_prenet"], strict=True)
         self.tts_model.speecht5.decoder.prenet.load_state_dict(component_states["speech_decoder_prenet"], strict=True)
         self.tts_model.speech_decoder_postnet.load_state_dict(component_states["speech_decoder_postnet"], strict=True)
+
+    def _resolve_tts_speaker_embeddings(self, batch: TTSBatch) -> torch.Tensor:
+        if batch.ref_audio is None:
+            raise ValueError(
+                "Unified SpeechT5 U3 full-share TTS route requires ref_audio for SpeechT5-style continuous speaker conditioning"
+            )
+        return compute_continuous_speaker_embeddings(
+            ref_audio=batch.ref_audio,
+            ref_audio_lens=batch.ref_audio_lens,
+            sample_rate_hz=self.sample_rate_hz,
+            backend_name=self.speaker_embedding_backend,
+            target_dim=int(self.tts_model.config.speaker_embedding_dim),
+            device=batch.mel.device,
+        )

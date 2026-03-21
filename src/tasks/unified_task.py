@@ -207,8 +207,6 @@ def _resolve_u3_full_share_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[
         return ("asr_model.speecht5.decoder",), ("shared_wrapped_encoder", "asr_model.speecht5.encoder.prenet")
     if training_modalities == "tts":
         return (
-            "tts_speaker_embedding",
-            "tts_speaker_embedding_projection",
             "tts_model.speech_decoder_postnet",
         ), (
             "shared_wrapped_encoder",
@@ -662,6 +660,7 @@ class UnifiedTask:
                 sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
                 tts_num_speakers=int(self.cfg.model.tts_num_speakers),
                 tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
                 freeze_backbone=bool(self.cfg.model.freeze_backbone),
                 trainable_modules=trainable_modules,
                 future_unfreeze_modules=future_unfreeze_modules,
@@ -737,6 +736,7 @@ class UnifiedTask:
                 sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
                 tts_num_speakers=int(self.cfg.model.tts_num_speakers),
                 tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
                 freeze_backbone=bool(self.cfg.model.freeze_backbone),
                 trainable_modules=trainable_modules,
                 future_unfreeze_modules=future_unfreeze_modules,

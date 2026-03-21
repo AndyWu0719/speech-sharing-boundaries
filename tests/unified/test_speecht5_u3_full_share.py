@@ -39,7 +39,7 @@ def compose_config(*overrides: str):
 def _compose_u3_cfg(*overrides: str):
     return compose_config(
         "task=unified_speecht5_u_full",
-        "data=unified_phasea_clean100_holdout_a1_aligned",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3",
         "model=unified_speecht5_u3_full_share",
         "trainer=phasea_unified_speecht5_faithful",
         "experiment=phasea_unified_speecht5_u3_full_share",
@@ -56,7 +56,7 @@ def _compose_u3_cfg(*overrides: str):
 def _compose_u3_task_cfg(*overrides: str):
     return compose_config(
         "task=unified_speecht5_u3_full_share",
-        "data=unified_phasea_clean100_holdout_a1_aligned",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3",
         "model=unified_speecht5_u3_full_share",
         "trainer=phasea_unified_speecht5_faithful",
         "experiment=phasea_unified_speecht5_u3_full_share",
@@ -316,6 +316,8 @@ def test_unified_speecht5_u3_full_share_builds_from_official_bundle_and_overwrit
     model = UnifiedTask(cfg).build_model()
 
     assert model.shared_backbone_init_strategy == "official_base_converted"
+    assert model.uses_continuous_speaker_conditioning is True
+    assert model.speaker_embedding_backend == "wavlm_base_plus_sv"
     assert model.asr_model.speecht5.encoder.wrapped_encoder is model.shared_wrapped_encoder
     assert model.tts_model.speecht5.decoder.wrapped_decoder is model.shared_wrapped_decoder
     assert model.shared_wrapped_encoder.state_dict()["proj.weight"].tolist() == [[3.0]] * 8
@@ -326,6 +328,8 @@ def test_unified_speecht5_u3_full_share_builds_from_official_bundle_and_overwrit
     assert model.tts_model.speecht5.encoder.prenet.state_dict()["weight"].tolist() == [[11.0]]
     assert model.tts_model.speecht5.decoder.prenet.state_dict()["weight"][0][0].item() == 19.0
     assert model.tts_model.speech_decoder_postnet.state_dict()["weight"][0][0].item() == 23.0
+    assert not hasattr(model, "tts_speaker_embedding")
+    assert not hasattr(model, "tts_speaker_embedding_projection")
     assert model.official_base_used_components == (
         "shared_wrapped_encoder",
         "shared_wrapped_decoder",
@@ -358,3 +362,80 @@ def test_unified_speecht5_u3_full_share_asr_route_train_smoke(
     assert summary["asr_steps"] == 1.0
     assert summary["tts_steps"] == 0.0
     assert summary["training_modalities"] == "asr"
+
+
+def test_unified_speecht5_u3_full_share_tts_only_freeze_scope_excludes_removed_discrete_speaker_modules(
+    patch_fake_u3_speecht5: None,
+) -> None:
+    cfg = _compose_u3_cfg(
+        "experiment.training_modalities=tts",
+        "model.freeze_backbone=true",
+    )
+    model = UnifiedTask(cfg).build_model()
+    trainable_names = {name for name, parameter in model.named_parameters() if parameter.requires_grad}
+
+    assert model.trainable_modules == ("tts_model.speech_decoder_postnet",)
+    assert model.future_unfreeze_modules == (
+        "shared_wrapped_encoder",
+        "tts_model.speecht5.encoder.prenet",
+        "tts_model.speecht5.decoder",
+        "tts_model.speech_decoder_prenet",
+    )
+    assert any(name.startswith("tts_model.speech_decoder_postnet") for name in trainable_names)
+    assert not any(name.startswith("tts_speaker_embedding") for name in trainable_names)
+
+
+def test_unified_speecht5_u3_full_share_tts_requires_ref_audio_and_ignores_speaker_id(
+    patch_fake_u3_speecht5: None,
+) -> None:
+    cfg = _compose_u3_cfg("model.speaker_embedding_backend=debug_constant")
+    model = UnifiedTask(cfg).build_model()
+
+    with pytest.raises(ValueError, match="requires ref_audio"):
+        model.forward_tts(_fake_tts_batch())
+
+    ref_audio = torch.tensor([[1.0, 2.0, 3.0, 4.0]], dtype=torch.float32)
+    ref_audio_lens = torch.tensor([4], dtype=torch.long)
+    batch_a = _fake_tts_batch()
+    batch_a.ref_audio = ref_audio
+    batch_a.ref_audio_lens = ref_audio_lens
+    batch_b = _fake_tts_batch()
+    batch_b.ref_audio = ref_audio.clone()
+    batch_b.ref_audio_lens = ref_audio_lens.clone()
+    batch_b.speaker_id = torch.tensor([97], dtype=torch.long)
+
+    forward_a = model.forward_tts(batch_a)
+    forward_b = model.forward_tts(batch_b)
+    generated_a = model.generate_tts(batch_a)
+    generated_b = model.generate_tts(batch_b)
+
+    assert torch.allclose(forward_a["mel"], forward_b["mel"])
+    assert torch.allclose(generated_a["mel"], generated_b["mel"])
+    assert torch.equal(generated_a["predicted_mel_lens"], generated_b["predicted_mel_lens"])
+
+
+def test_unified_speecht5_u3_full_share_tts_route_train_smoke_uses_ref_audio(
+    monkeypatch: pytest.MonkeyPatch,
+    patch_fake_u3_speecht5: None,
+) -> None:
+    cfg = _compose_u3_cfg(
+        "experiment.training_modalities=tts",
+        "model.speaker_embedding_backend=debug_constant",
+    )
+    task = UnifiedTask(cfg)
+    batch = _fake_tts_batch()
+    batch.ref_audio = torch.tensor([[1.0, 2.0, 3.0, 4.0]], dtype=torch.float32)
+    batch.ref_audio_lens = torch.tensor([4], dtype=torch.long)
+
+    def _unexpected_asr_loader(*args, **kwargs):
+        raise AssertionError("ASR loader should not be built in tts-route training")
+
+    monkeypatch.setattr(task, "build_asr_dataloader", _unexpected_asr_loader)
+    monkeypatch.setattr(task, "build_tts_dataloader", lambda shuffle=True, context=None: ([batch], None))
+
+    summary = task.run_train(max_steps=1)
+
+    assert summary["completed_steps"] == 1.0
+    assert summary["asr_steps"] == 0.0
+    assert summary["tts_steps"] == 1.0
+    assert summary["training_modalities"] == "tts"

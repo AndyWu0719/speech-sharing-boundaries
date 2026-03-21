@@ -308,6 +308,9 @@ class UnifiedSpeechT5UFullModel(nn.Module):
     def _tts_speaker_embeddings(self, speaker_id: torch.Tensor) -> torch.Tensor:
         return self.tts_speaker_embedding_projection(self.tts_speaker_embedding(speaker_id))
 
+    def _resolve_tts_speaker_embeddings(self, batch: TTSBatch) -> torch.Tensor:
+        return self._tts_speaker_embeddings(batch.speaker_id)
+
     def _resolve_tts_generate_length_controls(
         self,
         *,
@@ -373,7 +376,7 @@ class UnifiedSpeechT5UFullModel(nn.Module):
         outputs = self.tts_model(
             input_ids=encoded["input_ids"],
             attention_mask=encoded["attention_mask"],
-            speaker_embeddings=self._tts_speaker_embeddings(batch.speaker_id),
+            speaker_embeddings=self._resolve_tts_speaker_embeddings(batch),
             labels=prepare_speecht5_spectrogram_labels(
                 batch.mel,
                 batch.mel_lens,
@@ -402,7 +405,7 @@ class UnifiedSpeechT5UFullModel(nn.Module):
         spectrograms, lengths = self.tts_model.generate(
             encoded["input_ids"],
             attention_mask=encoded["attention_mask"],
-            speaker_embeddings=self._tts_speaker_embeddings(batch.speaker_id),
+            speaker_embeddings=self._resolve_tts_speaker_embeddings(batch),
             threshold=self.tts_stop_threshold,
             minlenratio=effective_minlenratio,
             maxlenratio=effective_maxlenratio,

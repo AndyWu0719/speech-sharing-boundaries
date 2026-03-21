@@ -27,6 +27,7 @@ TASKS = [
     "unified_shared_trunk",
     "unified_factorized",
     "unified_speecht5_u1_factorized",
+    "unified_speecht5_u3_full_share",
     "unified_speecht5_u_full",
 ]
 CANONICAL_MODEL_LEAVES = [
@@ -70,6 +71,13 @@ RUNTIME_CONTRACTS = [
         "unified_phasea_clean100_holdout_a1_aligned",
         "unified_speecht5_u1_factorized",
         "phasea_unified_speecht5_u1_factorized",
+        UnifiedTask,
+    ),
+    (
+        "unified_speecht5_u3_full_share",
+        "unified_phasea_clean100_holdout_a1_aligned_u3",
+        "unified_speecht5_u3_full_share",
+        "phasea_unified_speecht5_u3_full_share",
         UnifiedTask,
     ),
     (
@@ -346,6 +354,27 @@ def test_unified_speecht5_u1_factorized_leaves_compose_with_anchor_aligned_surfa
     assert get_model_spec("unified_speecht5_u1_factorized").family == "unified"
 
 
+def test_unified_speecht5_u3_full_share_eval_surface_keeps_continuous_reference_audio_defaults() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_phasea_clean100_holdout_a1_aligned_u3",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful",
+        "experiment=phasea_unified_speecht5_u3_full_share_eval",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u3_full_share"
+    assert cfg.task.family == "unified"
+    assert cfg.data.dataset_name == "unified_phasea_clean100_holdout_a1_aligned_u3"
+    assert cfg.data.tts.mel_backend == "speecht5_tts"
+    assert cfg.data.tts.reference_mode == "same_speaker_audio"
+    assert list(cfg.data.tts.reference_splits) == ["train-clean-100"]
+    assert cfg.model.name == "unified_speecht5_u3_full_share"
+    assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
+    assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_eval"
+    assert cfg.experiment.tts_eval_profile == "full"
+    assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+    assert get_model_spec("unified_speecht5_u3_full_share").family == "unified"
 
 
 def test_unified_speecht5_u_full_leaves_compose_with_explicit_official_base_fallback_contract() -> None:

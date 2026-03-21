@@ -8,6 +8,7 @@ official_base_checkpoint_file: speecht5_base.pt
 official_base_converted_dir: /data0/determined/users/andywu/workplace/artifacts/speecht5_official_base/ajyy--SpeechT5__speecht5_base__hf_shared_backbone
 local_files_only: true
 cache_dir: null
+speaker_embedding_backend: wavlm_base_plus_sv
 freeze_backbone: false
 trainable_modules: []
 future_unfreeze_modules: []
