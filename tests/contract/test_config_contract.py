@@ -508,8 +508,13 @@ def test_unified_speecht5_u3_full_share_clean100k_surface_uses_pure_clean_traini
 
     assert cfg.task.name == "unified_speecht5_u3_full_share"
     assert cfg.data.dataset_name == "unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment"
+    assert cfg.data.asr.dataset_root == "/data0/determined/users/andywu/data/raw/LibriSpeech/train"
+    assert cfg.data.asr.eval_dataset_root == "/data0/determined/users/andywu/data/raw/LibriSpeech/dev"
     assert list(cfg.data.asr.split) == ["train-clean-100", "train-clean-360"]
     assert list(cfg.data.tts.split) == ["train-clean-100", "train-clean-360"]
+    assert cfg.data.tts.dataset_root == "/data0/determined/users/andywu/data/raw/LibriTTS_R/train"
+    assert cfg.data.tts.eval_dataset_root == "/data0/determined/users/andywu/data/raw/LibriTTS_R/dev"
+    assert cfg.data.tts.holdout_manifest == "/data0/determined/users/andywu/workplace/data/manifests/libritts_train_clean_100_phasea_holdout.tsv"
     assert cfg.data.asr.eval_split == "dev-clean"
     assert cfg.data.tts.eval_split == "dev-clean"
     assert cfg.data.tts.secondary_eval_split == "eval-heldout"

@@ -1,8 +1,8 @@
 dataset_name: unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment
 asr:
   dataset_name: librispeech_trainclean_devclean
-  dataset_root: null
-  eval_dataset_root: null
+  dataset_root: /data0/determined/users/andywu/data/raw/LibriSpeech/train
+  eval_dataset_root: /data0/determined/users/andywu/data/raw/LibriSpeech/dev
   split:
     - train-clean-100
     - train-clean-360
@@ -18,14 +18,14 @@ asr:
   eval_protocol: heldout_dev_clean_decode
 tts:
   dataset_name: libritts_trainclean_devclean_u3_full_alignment
-  dataset_root: null
+  dataset_root: /data0/determined/users/andywu/data/raw/LibriTTS_R/train
   eval_dataset_root: /data0/determined/users/andywu/data/raw/LibriTTS_R/dev
   split:
     - train-clean-100
     - train-clean-360
   eval_split: dev-clean
   secondary_eval_split: eval-heldout
-  holdout_manifest: data/manifests/libritts_train_clean_100_phasea_holdout.tsv
+  holdout_manifest: /data0/determined/users/andywu/workplace/data/manifests/libritts_train_clean_100_phasea_holdout.tsv
   sample_rate_hz: 16000
   batch_size: 4
   num_workers: 4
