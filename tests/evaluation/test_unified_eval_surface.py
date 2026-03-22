@@ -138,6 +138,32 @@ def test_unified_eval_defaults_keep_asr_beam_metrics_and_tts_artifacts(monkeypat
     assert summary["tts_artifact_count"] == 2.0
 
 
+def test_unified_eval_reports_dataset_metadata_and_reference_contract(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(tmp_path, "+experiment.eval_modalities=tts")
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr(
+        "src.tasks.unified_task.summarize_generated_tts_outputs",
+        lambda **kwargs: {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_waveform_pesq": 4.5,
+            "tts_stoi": 1.0,
+            "tts_estoi": 1.0,
+            "tts_mcd": 0.0,
+        },
+    )
+
+    summary = run_unified_evaluation(cfg)
+
+    assert summary["tts_eval_dataset_name"] == "libritts"
+    assert summary["tts_eval_split"] == "train-clean-100"
+    assert summary["tts_reference_mode"] == "none"
+    assert summary["tts_reference_splits"] == "train-clean-100"
+
+
 def test_unified_eval_modalities_tts_skips_asr_dataloader(monkeypatch, tmp_path: Path) -> None:
     cfg, _ = _build_unified_checkpoint_cfg(tmp_path, "+experiment.eval_modalities=tts")
 

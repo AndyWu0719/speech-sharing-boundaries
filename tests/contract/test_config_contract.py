@@ -497,6 +497,31 @@ def test_unified_speecht5_u3_full_share_eval_surface_keeps_continuous_reference_
     assert get_model_spec("unified_speecht5_u3_full_share").family == "unified"
 
 
+def test_unified_speecht5_u3_full_share_clean100k_surface_uses_pure_clean_training_and_devclean_eval() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        "experiment=phasea_unified_speecht5_u3_full_share_clean100k_eval",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u3_full_share"
+    assert cfg.data.dataset_name == "unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment"
+    assert list(cfg.data.asr.split) == ["train-clean-100", "train-clean-360"]
+    assert list(cfg.data.tts.split) == ["train-clean-100", "train-clean-360"]
+    assert cfg.data.asr.eval_split == "dev-clean"
+    assert cfg.data.tts.eval_split == "dev-clean"
+    assert cfg.data.tts.secondary_eval_split == "eval-heldout"
+    assert cfg.data.tts.reference_mode == "same_speaker_audio"
+    assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
+    assert cfg.trainer.max_steps == 100000
+    assert cfg.trainer.log_every_n_steps == 10
+    assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_clean100k_eval"
+    assert cfg.experiment.eval_batches == 0
+    assert cfg.experiment.eval_modalities == "all"
+
+
 def test_unified_speecht5_u_full_leaves_compose_with_explicit_official_base_fallback_contract() -> None:
     cfg = compose_config(
         "task=unified_speecht5_u_full",
@@ -640,6 +665,29 @@ def test_phasea_recipe_leaves_encode_new_budgets_and_readouts() -> None:
     assert unified_cfg.experiment.name == "phasea_unified_shared_trunk"
     assert list(unified_cfg.experiment.readout_steps) == [40000, 80000, 120000]
     assert unified_cfg.experiment.multitask_sampling == "alternating"
+
+    unified_u3_cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        "experiment=phasea_unified_speecht5_u3_full_share_clean100k",
+    )
+    assert unified_u3_cfg.trainer.max_steps == 100000
+    assert unified_u3_cfg.trainer.log_every_n_steps == 10
+    assert unified_u3_cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_clean100k"
+    assert list(unified_u3_cfg.experiment.readout_steps) == [
+        10000,
+        20000,
+        30000,
+        40000,
+        50000,
+        60000,
+        70000,
+        80000,
+        90000,
+        100000,
+    ]
 
 
 def test_phasea_tts_and_unified_models_reserve_stable_libritts_speaker_id_space() -> None:

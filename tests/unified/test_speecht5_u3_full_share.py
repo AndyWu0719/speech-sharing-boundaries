@@ -68,6 +68,21 @@ def _compose_u3_task_cfg(*overrides: str):
     )
 
 
+def _compose_u3_clean100k_task_cfg(*overrides: str):
+    return compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        "experiment=phasea_unified_speecht5_u3_full_share_clean100k",
+        "runtime=single_gpu",
+        "logging.mode=disabled",
+        "trainer.max_steps=0",
+        "experiment.dry_run=true",
+        *overrides,
+    )
+
+
 def test_unified_speecht5_u3_full_share_dedicated_task_surface_composes_and_dry_runs() -> None:
     cfg = _compose_u3_task_cfg()
 
@@ -86,6 +101,52 @@ def test_unified_speecht5_u3_full_share_dedicated_task_surface_composes_and_dry_
     for summary in (train_summary, evaluate_summary):
         assert "task: unified_speecht5_u3_full_share" in summary
         assert "status: dry_run" in summary
+
+
+def test_unified_speecht5_u3_full_share_clean100k_surface_composes_and_dry_runs() -> None:
+    cfg = _compose_u3_clean100k_task_cfg()
+
+    task_spec = get_task_spec(str(cfg.task.name))
+    runner = build_task_runner(cfg)
+
+    assert cfg.task.name == "unified_speecht5_u3_full_share"
+    assert cfg.data.dataset_name == "unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment"
+    assert cfg.model.name == "unified_speecht5_u3_full_share"
+    assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_clean100k"
+    assert task_spec.runner_key == "unified_speecht5_u3_full_share"
+    assert isinstance(runner, UnifiedTask)
+
+    train_summary = run_train_entrypoint(cfg)
+
+    assert "task: unified_speecht5_u3_full_share" in train_summary
+    assert "status: dry_run" in train_summary
+
+
+def test_unified_speecht5_u3_full_share_clean100k_writes_readout_and_final_checkpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    patch_fake_u3_speecht5: None,
+    tmp_path: Path,
+) -> None:
+    checkpoint_path = tmp_path / "u3_clean100k.pt"
+    cfg = _compose_u3_clean100k_task_cfg(
+        "experiment.training_modalities=asr",
+        "experiment.dry_run=false",
+        f"experiment.checkpoint_path={checkpoint_path}",
+        "experiment.readout_steps=[1]",
+    )
+    task = UnifiedTask(cfg)
+
+    monkeypatch.setattr(task, "build_asr_dataloader", lambda shuffle=True, context=None: ([_fake_asr_collated()], None))
+    monkeypatch.setattr(task, "build_tts_dataloader", lambda shuffle=True, context=None: ([_fake_tts_batch()], None))
+
+    summary = task.run_train(max_steps=1)
+
+    readout_path = checkpoint_path.with_name("u3_clean100k_step1.pt")
+    assert checkpoint_path.exists()
+    assert readout_path.exists()
+    assert summary["checkpoint_saved"] == 1.0
+    assert summary["readout_checkpoint_count"] == 1.0
+    assert json.loads(str(summary["readout_checkpoint_paths"])) == [str(readout_path)]
 
 
 class _FakeASRTextDecoderPostnet(nn.Module):

@@ -102,6 +102,15 @@ def _to_plain_value(value: object) -> object:
     return OmegaConf.to_object(value) if OmegaConf.is_config(value) else value
 
 
+def _normalize_split_for_summary(value: object) -> str:
+    plain_value = _to_plain_value(value)
+    if plain_value in (None, "", "null"):
+        return "null"
+    if isinstance(plain_value, (list, tuple)):
+        return ",".join(str(item) for item in plain_value)
+    return str(plain_value)
+
+
 def _secondary_worker() -> bool:
     return int(os.environ.get("WORLD_SIZE", "1")) > 1 and int(os.environ.get("LOCAL_RANK", "0")) != 0
 
@@ -1219,6 +1228,19 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         "status": "completed",
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
+        "asr_eval_dataset_name": str(cfg.data.asr.get("dataset_name", "unknown")),
+        "asr_train_split": _normalize_split_for_summary(cfg.data.asr.get("split")),
+        "asr_eval_split": str(cfg.data.asr.get("eval_split", cfg.data.asr.get("split", "unknown"))),
+        "tts_eval_dataset_name": str(cfg.data.tts.get("dataset_name", "unknown")),
+        "tts_train_split": _normalize_split_for_summary(cfg.data.tts.get("split")),
+        "tts_eval_split": str(cfg.data.tts.get("eval_split", cfg.data.tts.get("split", "unknown"))),
+        "tts_secondary_eval_split": str(cfg.data.tts.get("secondary_eval_split", "null")),
+        "tts_reference_mode": str(cfg.data.tts.get("reference_mode", "none")),
+        "tts_reference_splits": _normalize_split_for_summary(
+            cfg.data.tts.get("reference_splits", cfg.data.tts.get("eval_split", cfg.data.tts.get("split")))
+        ),
+        "tts_speaker_embedding_backend": str(cfg.model.get("speaker_embedding_backend", "none")),
+        "tts_speaker_embedding_cache_dir": str(cfg.data.tts.get("speaker_embedding_cache_dir", "null")),
     }
 
     if evaluate_asr:
