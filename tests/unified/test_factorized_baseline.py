@@ -93,3 +93,33 @@ def test_factorized_eval_dry_run_surface_exists(tmp_path: Path) -> None:
 
     assert summary["status"] == "dry_run"
     assert summary["checkpoint_path"].endswith("dummy_factorized.pt")
+
+
+def test_factorized_baseline_build_exposes_split_decoder_modules() -> None:
+    model = UnifiedTask(_compose_factorized_train_cfg()).build_model()
+
+    assert getattr(model, "uses_faithful_official_base_init", False) is True
+    assert hasattr(model, "shared_decoder_prefix")
+    assert hasattr(model, "asr_private_decoder_suffix")
+    assert hasattr(model, "tts_private_decoder_suffix")
+    assert model.metadata.row_name == "factorized_baseline"
+    assert model.metadata.sharing_regime == "factorized_baseline"
+    assert model.asr_model.speecht5.decoder.wrapped_decoder is not model.tts_model.speecht5.decoder.wrapped_decoder
+
+
+def test_factorized_baseline_shifts_decoder_capacity_from_shared_to_private() -> None:
+    factorized_model = UnifiedTask(_compose_factorized_train_cfg()).build_model()
+    full_shared_model = UnifiedTask(
+        compose_config(
+            "task=full_shared_baseline",
+            "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+            "model=full_shared_baseline",
+            "trainer=phasea_unified_speecht5_faithful_100k",
+            "experiment=phasea_full_shared_baseline_clean100k",
+            "runtime=single_gpu",
+            "logging.mode=disabled",
+        )
+    ).build_model()
+
+    assert factorized_model.metadata.shared_parameter_count < full_shared_model.metadata.shared_parameter_count
+    assert factorized_model.metadata.private_parameter_count > full_shared_model.metadata.private_parameter_count

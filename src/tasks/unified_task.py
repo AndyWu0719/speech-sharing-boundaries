@@ -507,6 +507,7 @@ class UnifiedTask:
                 tts_minlenratio=float(self.cfg.model.tts_minlenratio),
                 tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
             )
         raise KeyError(
             "Unsupported unified model: "
