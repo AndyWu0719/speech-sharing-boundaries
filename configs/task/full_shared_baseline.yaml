@@ -1,0 +1,4 @@
+name: full_shared_baseline
+family: unified
+sharing_regime: full_shared_baseline
+mode: train

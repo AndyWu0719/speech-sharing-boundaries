@@ -1,8 +1,0 @@
-name: tts_mel
-hidden_dim: 512
-encoder_layers: 4
-n_mels: 80
-num_speakers: 10000
-speaker_embedding_dim: 128
-use_reference_encoder: true
-length_loss_weight: 0.05

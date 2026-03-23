@@ -34,11 +34,7 @@ from src.evaluation.tts_metrics import (
     trim_generated_mels,
 )
 from src.models.registry import get_model_spec, model_names_are_compatible
-from src.models.baselines.tts_mel import TTSMelModel
-from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
-from src.models.baselines.tts_speecht5_faithful_u3 import TTSSpeechT5FaithfulU3Model
-from src.models.baselines.tts_speecht5_repair_u2 import TTSSpeechT5RepairU2Model
 from src.models.baselines.tts_speecht5_warmstart_a1 import TTSSpeechT5WarmstartA1Model
 from src.utils.train_progress import TrainProgressReporter
 
@@ -233,48 +229,6 @@ class TTSTask:
 
     def build_model(self) -> nn.Module:
         model_name = str(self.cfg.model.name)
-        if model_name == "tts_mel":
-            return TTSMelModel(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                hidden_dim=int(self.cfg.model.hidden_dim),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                num_speakers=int(self.cfg.model.num_speakers),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                use_reference_encoder=bool(self.cfg.model.use_reference_encoder),
-            )
-        if model_name == "tts_speecht5_repair":
-            return TTSSpeechT5RepairModel(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                d_model=int(self.cfg.model.d_model),
-                ffn_dim=int(self.cfg.model.ffn_dim),
-                num_heads=int(self.cfg.model.num_heads),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                decoder_layers=int(self.cfg.model.decoder_layers),
-                num_speakers=int(self.cfg.model.num_speakers),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                max_text_positions=int(self.cfg.model.max_text_positions),
-                max_speech_positions=int(self.cfg.model.max_speech_positions),
-                dropout=float(self.cfg.model.get("dropout", 0.1)),
-            )
-        if model_name == "tts_speecht5_repair_u2":
-            return TTSSpeechT5RepairU2Model(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                d_model=int(self.cfg.model.d_model),
-                ffn_dim=int(self.cfg.model.ffn_dim),
-                num_heads=int(self.cfg.model.num_heads),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                decoder_layers=int(self.cfg.model.decoder_layers),
-                num_speakers=int(self.cfg.model.num_speakers),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                max_text_positions=int(self.cfg.model.max_text_positions),
-                max_speech_positions=int(self.cfg.model.max_speech_positions),
-                reduction_factor=int(self.cfg.model.get("reduction_factor", 2)),
-                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
-                dropout=float(self.cfg.model.get("dropout", 0.1)),
-            )
         if model_name == "tts_speecht5_external_control":
             return SpeechT5ExternalControlModel(
                 grapheme_tokenizer=self.tokenizer,
@@ -285,38 +239,7 @@ class TTSTask:
                 maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
                 sample_rate_hz=int(self.cfg.data.sample_rate_hz),
             )
-        if model_name == "tts_speecht5_faithful_u3":
-            return TTSSpeechT5FaithfulU3Model(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                hidden_size=int(self.cfg.model.hidden_size),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                decoder_layers=int(self.cfg.model.decoder_layers),
-                encoder_attention_heads=int(self.cfg.model.encoder_attention_heads),
-                decoder_attention_heads=int(self.cfg.model.decoder_attention_heads),
-                encoder_ffn_dim=int(self.cfg.model.encoder_ffn_dim),
-                decoder_ffn_dim=int(self.cfg.model.decoder_ffn_dim),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                max_text_positions=int(self.cfg.model.max_text_positions),
-                max_speech_positions=int(self.cfg.model.max_speech_positions),
-                reduction_factor=int(self.cfg.model.reduction_factor),
-                speech_decoder_prenet_layers=int(self.cfg.model.get("speech_decoder_prenet_layers", 2)),
-                speech_decoder_prenet_units=int(self.cfg.model.get("speech_decoder_prenet_units", 256)),
-                speech_decoder_postnet_layers=int(self.cfg.model.get("speech_decoder_postnet_layers", 5)),
-                speech_decoder_postnet_units=int(self.cfg.model.get("speech_decoder_postnet_units", 256)),
-                speech_decoder_prenet_dropout=float(self.cfg.model.get("speech_decoder_prenet_dropout", 0.5)),
-                positional_dropout=float(self.cfg.model.get("positional_dropout", 0.1)),
-                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
-                minlenratio=float(self.cfg.model.get("minlenratio", 0.0)),
-                maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
-                use_guided_attention_loss=bool(self.cfg.model.get("use_guided_attention_loss", True)),
-                guided_attention_loss_num_heads=int(self.cfg.model.get("guided_attention_loss_num_heads", 2)),
-                guided_attention_loss_sigma=float(self.cfg.model.get("guided_attention_loss_sigma", 0.4)),
-                guided_attention_loss_scale=float(self.cfg.model.get("guided_attention_loss_scale", 10.0)),
-                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
-                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
-            )
-        if model_name in {"tts_speecht5_warmstart_a1", "tts_speecht5_warmstart_u4a"}:
+        if model_name == "tts_speecht5_warmstart_a1":
             return TTSSpeechT5WarmstartA1Model(
                 pretrained_model_name_or_path=str(self.cfg.model.pretrained_model_name_or_path),
                 processor_name_or_path=str(self.cfg.model.processor_name_or_path),
@@ -334,7 +257,11 @@ class TTSTask:
                 maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
                 max_speech_positions=int(self.cfg.model.max_speech_positions),
             )
-        raise ValueError(f"Unsupported TTS model: {model_name}")
+        raise ValueError(
+            "Unsupported TTS model: "
+            f"{model_name}. Active TTS surface supports "
+            "{'tts_speecht5_external_control', 'tts_speecht5_warmstart_a1'}."
+        )
 
     def _build_model_forward_kwargs(self, *, model: nn.Module, batch) -> dict[str, object]:
         model_kwargs: dict[str, object] = {
@@ -484,7 +411,7 @@ class TTSTask:
         if batch_frames > int(model_max_speech_positions):
             raise ValueError(
                 f"TTS batch mel length {batch_frames} exceeds model.max_speech_positions={model_max_speech_positions}. "
-                "Increase the repaired TTS frame budget or lower data.max_mel_frames before launching training."
+                "Increase the TTS frame budget or lower data.max_mel_frames before launching training."
             )
 
     def _maybe_save_checkpoint(

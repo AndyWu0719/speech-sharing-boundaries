@@ -1,0 +1,17 @@
+name: phasea_full_shared_baseline
+dry_run: false
+training_modalities: joint
+eval_modalities: all
+multitask_sampling: alternating
+checkpoint_path: null
+artifact_root: null
+tts_artifact_examples: 16
+resume_from_checkpoint: false
+readout_steps: [2000, 5000, 10000]
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 8
+asr_decode_examples: 16
+compute_asr_beam_metrics: true
+tts_metric_examples: 0
+tts_save_artifacts: true

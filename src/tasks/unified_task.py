@@ -14,7 +14,6 @@ from torch.utils.data import DataLoader, DistributedSampler
 
 from src.data.batch_types import ASRBatch, TTSBatch, UnifiedStepOutput
 from src.data.collators import (
-    ASRBatchMetadata,
     ASRCollatorOutput,
     TTSBatchMetadata,
     TTSCollator,
@@ -28,8 +27,6 @@ from src.data.tokenizer import GraphemeTokenizer
 from src.evaluation.asr_metrics import (
     compute_cer,
     compute_wer,
-    ctc_beam_decode,
-    ctc_greedy_decode,
     decode_references,
     save_decode_samples,
 )
@@ -48,18 +45,11 @@ from src.evaluation.tts_metrics import (
     trim_reference_mels,
     trim_generated_mels,
 )
-from src.losses.factorization import compute_factorization_losses
-from src.models.unified.canonical_factorized_content_only import CanonicalFactorizedContentOnlyModel
-from src.models.unified.canonical_full_share import CanonicalFullShareModel
-from src.models.unified.canonical_shared_trunk import CanonicalSharedTrunkModel
-from src.models.unified.factorized_share import FactorizedShareModel
-from src.models.unified.full_share import FullShareModel
-from src.models.unified.shared_trunk import SharedTrunkModel
-from src.models.unified.speecht5_u1_factorized import UnifiedSpeechT5U1FactorizedModel
-from src.models.unified.speecht5_u3_full_share import UnifiedSpeechT5U3FullShareModel
-from src.models.unified.speecht5_u_full import UnifiedSpeechT5UFullModel
+from src.models.registry import model_names_are_compatible
+from src.models.unified.full_shared_baseline import FullSharedBaselineModel
 from src.probes.features import speaker_leakage_gap, summarize_latent_statistics
 from src.probes.train_probe import evaluate_nearest_centroid_probe, fit_nearest_centroid_probe
+from src.tasks.registry import task_names_are_compatible
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -139,83 +129,10 @@ def _resolve_unified_training_modalities(cfg: DictConfig) -> str:
     raise ValueError(f"Unsupported experiment.training_modalities value: {modalities}")
 
 
-def _resolve_u1_factorized_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _resolve_full_shared_baseline_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
     trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
     future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
-    if str(cfg.model.get("name")) != "unified_speecht5_u1_factorized":
-        return trainable_modules, future_unfreeze_modules
-    if not bool(cfg.model.get("freeze_backbone", False)):
-        return trainable_modules, future_unfreeze_modules
-    if _resolve_unified_training_modalities(cfg) != "asr":
-        return trainable_modules, future_unfreeze_modules
-    # Keep the ASR-only parity route aligned to the validated A1 anchor:
-    # decoder-only fine-tuning, without adapting the shared trunk.
-    return ("asr_model.speecht5.decoder",), ("asr_model.speecht5.encoder",)
-
-
-def _resolve_u2_factorized_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
-    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
-    if str(cfg.model.get("name")) != "unified_speecht5_u2_factorized":
-        return trainable_modules, future_unfreeze_modules
-    if not bool(cfg.model.get("freeze_backbone", False)):
-        return trainable_modules, future_unfreeze_modules
-    training_modalities = _resolve_unified_training_modalities(cfg)
-    if training_modalities == "asr":
-        return ("asr_model.speecht5.decoder",), ("shared_wrapped_encoder", "asr_model.speecht5.encoder.prenet")
-    if training_modalities == "tts":
-        return (
-            "tts_speaker_embedding",
-            "tts_speaker_embedding_projection",
-            "tts_model.speech_decoder_postnet",
-        ), (
-            "shared_wrapped_encoder",
-            "tts_model.speecht5.encoder.prenet",
-            "tts_model.speecht5.decoder",
-            "tts_model.speech_decoder_prenet",
-        )
-    return trainable_modules, future_unfreeze_modules
-
-
-def _load_u2_factorized_model_class():
-    try:
-        from src.models.unified.speecht5_u2_factorized import UnifiedSpeechT5U2FactorizedModel
-    except ModuleNotFoundError as exc:  # pragma: no cover - exercised via import-hygiene regression test
-        raise ModuleNotFoundError(
-            "Unified SpeechT5 U2 factorized row was requested, but "
-            "src.models.unified.speecht5_u2_factorized is unavailable in this snapshot."
-        ) from exc
-    return UnifiedSpeechT5U2FactorizedModel
-
-
-def _resolve_u_full_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
-    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
-    if str(cfg.model.get("name")) != "unified_speecht5_u_full":
-        return trainable_modules, future_unfreeze_modules
-    if not bool(cfg.model.get("freeze_backbone", False)):
-        return trainable_modules, future_unfreeze_modules
-    training_modalities = _resolve_unified_training_modalities(cfg)
-    if training_modalities == "asr":
-        return ("asr_model.speecht5.decoder",), ("shared_wrapped_encoder", "asr_model.speecht5.encoder.prenet")
-    if training_modalities == "tts":
-        return (
-            "tts_speaker_embedding",
-            "tts_speaker_embedding_projection",
-            "tts_model.speech_decoder_postnet",
-        ), (
-            "shared_wrapped_encoder",
-            "tts_model.speecht5.encoder.prenet",
-            "tts_model.speecht5.decoder",
-            "tts_model.speech_decoder_prenet",
-        )
-    return trainable_modules, future_unfreeze_modules
-
-
-def _resolve_u3_full_share_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
-    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
-    if str(cfg.model.get("name")) != "unified_speecht5_u3_full_share":
+    if not model_names_are_compatible(str(cfg.model.get("name")), "full_shared_baseline"):
         return trainable_modules, future_unfreeze_modules
     if not bool(cfg.model.get("freeze_backbone", False)):
         return trainable_modules, future_unfreeze_modules
@@ -321,54 +238,6 @@ def _average_gradients(model: torch.nn.Module, context: DistributedContext) -> N
         parameter.grad.div_(context.world_size)
 
 
-def apply_shared_grad_scale(model: torch.nn.Module, shared_grad_scale: float) -> None:
-    if shared_grad_scale >= 1.0:
-        return
-    shared_modules = (
-        "speech_projection",
-        "speech_encoder",
-        "text_embedding",
-        "text_encoder",
-        "content_projection",
-        "shared_trunk",
-    )
-    for module_name in shared_modules:
-        module = getattr(model, module_name, None)
-        if module is None:
-            continue
-        for parameter in module.parameters():
-            if parameter.grad is not None:
-                parameter.grad.mul_(shared_grad_scale)
-
-
-def resolve_shared_grad_scale(cfg: DictConfig) -> float:
-    staged_scale = cfg.experiment.get("staged_shared_grad_scale")
-    if staged_scale is not None:
-        return float(staged_scale)
-    return float(cfg.trainer.get("shared_grad_scale", 1.0))
-
-
-def resolve_asr_ctc_loss_weight(cfg: DictConfig) -> float:
-    return float(cfg.experiment.get("asr_ctc_loss_weight", 1.0))
-
-
-def resolve_staged_speaker_loss_weights(cfg: DictConfig, step_index: int, max_steps: int) -> tuple[float, float]:
-    base_weight = float(cfg.model.get("speaker_loss_weight", 1.0))
-    zc_start = float(cfg.experiment.get("zc_speaker_adv_loss_weight", 1.0))
-    za_start = float(cfg.experiment.get("za_speaker_cls_loss_weight", 1.0))
-    zc_end = cfg.experiment.get("zc_speaker_adv_loss_weight_end")
-    za_end = cfg.experiment.get("za_speaker_cls_loss_weight_end")
-    zc_target = zc_start if zc_end is None else float(zc_end)
-    za_target = za_start if za_end is None else float(za_end)
-    if max_steps <= 1:
-        progress = 1.0
-    else:
-        progress = float(step_index) / float(max_steps - 1)
-    zc_weight = zc_start + (zc_target - zc_start) * progress
-    za_weight = za_start + (za_target - za_start) * progress
-    return base_weight * zc_weight, base_weight * za_weight
-
-
 def _move_asr_batch(batch: ASRBatch, device: torch.device) -> ASRBatch:
     return ASRBatch(
         audio=batch.audio.to(device),
@@ -376,13 +245,6 @@ def _move_asr_batch(batch: ASRBatch, device: torch.device) -> ASRBatch:
         text_tokens=batch.text_tokens.to(device),
         text_lens=batch.text_lens.to(device),
         texts=batch.texts,
-    )
-
-
-def _move_asr_metadata(metadata: ASRBatchMetadata, device: torch.device) -> ASRBatchMetadata:
-    return ASRBatchMetadata(
-        speaker_id=metadata.speaker_id.to(device),
-        utterance_id=metadata.utterance_id,
     )
 
 
@@ -562,196 +424,18 @@ class UnifiedTask:
         if int(self.cfg.data.asr.n_mels) != int(self.cfg.data.tts.n_mels):
             raise ValueError("Unified models require matching ASR and TTS mel dimensions")
 
-        base_common_kwargs = {
-            "vocab_size": self.tokenizer.vocab_size,
-            "sample_rate_hz": int(self.cfg.data.asr.sample_rate_hz),
-            "n_fft": int(self.cfg.data.asr.n_fft),
-            "hop_length": int(self.cfg.data.asr.hop_length),
-            "win_length": int(self.cfg.data.asr.win_length),
-            "n_mels": int(self.cfg.data.tts.n_mels),
-        }
-
         model_name = str(self.cfg.model.name)
-        if model_name == "unified_full_share":
-            legacy_common_kwargs = base_common_kwargs | {
-                "hidden_dim": int(self.cfg.model.hidden_dim),
-                "encoder_layers": int(self.cfg.model.encoder_layers),
-                "num_speakers": int(self.cfg.model.num_speakers),
-                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-                "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
-            }
-            return FullShareModel(**legacy_common_kwargs)
-        if model_name == "unified_full_share_300m":
-            canonical_common_kwargs = base_common_kwargs | {
-                "d_model": int(self.cfg.model.d_model),
-                "ffn_dim": int(self.cfg.model.ffn_dim),
-                "num_heads": int(self.cfg.model.num_heads),
-                "encoder_layers": int(self.cfg.model.encoder_layers),
-                "decoder_layers": int(self.cfg.model.decoder_layers),
-                "num_speakers": int(self.cfg.model.num_speakers),
-                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-                "max_text_positions": int(self.cfg.model.max_text_positions),
-                "max_speech_positions": int(self.cfg.model.max_speech_positions),
-            }
-            return CanonicalFullShareModel(**canonical_common_kwargs)
-        if model_name == "unified_shared_trunk":
-            legacy_common_kwargs = base_common_kwargs | {
-                "hidden_dim": int(self.cfg.model.hidden_dim),
-                "encoder_layers": int(self.cfg.model.encoder_layers),
-                "num_speakers": int(self.cfg.model.num_speakers),
-                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-                "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
-            }
-            return SharedTrunkModel(**legacy_common_kwargs)
-        if model_name == "unified_shared_trunk_300m":
-            canonical_common_kwargs = base_common_kwargs | {
-                "d_model": int(self.cfg.model.d_model),
-                "ffn_dim": int(self.cfg.model.ffn_dim),
-                "num_heads": int(self.cfg.model.num_heads),
-                "encoder_layers": int(self.cfg.model.encoder_layers),
-                "decoder_layers": int(self.cfg.model.decoder_layers),
-                "num_speakers": int(self.cfg.model.num_speakers),
-                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-                "max_text_positions": int(self.cfg.model.max_text_positions),
-                "max_speech_positions": int(self.cfg.model.max_speech_positions),
-            }
-            return CanonicalSharedTrunkModel(**canonical_common_kwargs)
-        if model_name == "unified_factorized":
-            legacy_common_kwargs = base_common_kwargs | {
-                "hidden_dim": int(self.cfg.model.hidden_dim),
-                "encoder_layers": int(self.cfg.model.encoder_layers),
-                "num_speakers": int(self.cfg.model.num_speakers),
-                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-                "tts_condition_injection": str(self.cfg.model.tts_condition_injection),
-            }
-            return FactorizedShareModel(
-                **legacy_common_kwargs,
-                acoustic_dim=int(self.cfg.model.acoustic_dim),
-                grl_scale=float(self.cfg.model.grl_scale),
-            )
-        if model_name == "unified_factorized_content_only_300m":
-            canonical_common_kwargs = base_common_kwargs | {
-                "d_model": int(self.cfg.model.d_model),
-                "ffn_dim": int(self.cfg.model.ffn_dim),
-                "num_heads": int(self.cfg.model.num_heads),
-                "encoder_layers": int(self.cfg.model.encoder_layers),
-                "decoder_layers": int(self.cfg.model.decoder_layers),
-                "num_speakers": int(self.cfg.model.num_speakers),
-                "speaker_embedding_dim": int(self.cfg.model.speaker_embedding_dim),
-                "max_text_positions": int(self.cfg.model.max_text_positions),
-                "max_speech_positions": int(self.cfg.model.max_speech_positions),
-            }
-            return CanonicalFactorizedContentOnlyModel(**canonical_common_kwargs)
-        if model_name == "unified_speecht5_u1_factorized":
+        if model_names_are_compatible(model_name, "full_shared_baseline"):
             if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
                 raise ValueError(
-                    "Unified SpeechT5 U1 factorized row requires matching ASR/TTS sample rates, received "
-                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
-                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
-                )
-            cache_dir = self.cfg.model.get("cache_dir")
-            trainable_modules, future_unfreeze_modules = _resolve_u1_factorized_route_freeze_modules(self.cfg)
-            return UnifiedSpeechT5U1FactorizedModel(
-                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
-                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
-                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
-                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
-                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
-                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
-                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
-                freeze_backbone=bool(self.cfg.model.freeze_backbone),
-                trainable_modules=trainable_modules,
-                future_unfreeze_modules=future_unfreeze_modules,
-                local_files_only=bool(self.cfg.model.local_files_only),
-                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
-                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
-                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
-                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
-                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
-                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
-                shared_content_ffn_dim=int(self.cfg.model.shared_content_ffn_dim),
-                shared_content_dropout=float(self.cfg.model.shared_content_dropout),
-            )
-        if model_name == "unified_speecht5_u2_factorized":
-            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
-                raise ValueError(
-                    "Unified SpeechT5 U2 factorized row requires matching ASR/TTS sample rates, received "
-                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
-                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
-                )
-            cache_dir = self.cfg.model.get("cache_dir")
-            trainable_modules, future_unfreeze_modules = _resolve_u2_factorized_route_freeze_modules(self.cfg)
-            u2_model_class = _load_u2_factorized_model_class()
-            return u2_model_class(
-                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
-                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
-                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
-                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
-                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
-                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
-                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
-                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
-                freeze_backbone=bool(self.cfg.model.freeze_backbone),
-                trainable_modules=trainable_modules,
-                future_unfreeze_modules=future_unfreeze_modules,
-                local_files_only=bool(self.cfg.model.local_files_only),
-                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
-                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
-                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
-                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
-                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
-                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
-                shared_encoder_init_source=str(self.cfg.model.shared_encoder_init_source),
-            )
-        if model_name == "unified_speecht5_u_full":
-            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
-                raise ValueError(
-                    "Unified SpeechT5 U_full row requires matching ASR/TTS sample rates, received "
+                    "Full-shared baseline requires matching ASR/TTS sample rates, received "
                     f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
                     f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
                 )
             cache_dir = self.cfg.model.get("cache_dir")
             official_base_converted_dir = self.cfg.model.get("official_base_converted_dir")
-            trainable_modules, future_unfreeze_modules = _resolve_u_full_route_freeze_modules(self.cfg)
-            return UnifiedSpeechT5UFullModel(
-                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
-                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
-                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
-                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
-                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
-                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
-                shared_backbone_init_strategy=str(self.cfg.model.shared_backbone_init_strategy),
-                shared_backbone_init_source=str(self.cfg.model.shared_backbone_init_source),
-                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
-                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
-                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
-                freeze_backbone=bool(self.cfg.model.freeze_backbone),
-                trainable_modules=trainable_modules,
-                future_unfreeze_modules=future_unfreeze_modules,
-                local_files_only=bool(self.cfg.model.local_files_only),
-                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
-                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
-                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
-                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
-                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
-                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
-                official_base_converted_dir=(
-                    None
-                    if official_base_converted_dir in (None, "", "null")
-                    else str(official_base_converted_dir)
-                ),
-            )
-        if model_name == "unified_speecht5_u3_full_share":
-            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
-                raise ValueError(
-                    "Unified SpeechT5 U3 full-share row requires matching ASR/TTS sample rates, received "
-                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
-                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
-                )
-            cache_dir = self.cfg.model.get("cache_dir")
-            official_base_converted_dir = self.cfg.model.get("official_base_converted_dir")
-            trainable_modules, future_unfreeze_modules = _resolve_u3_full_share_route_freeze_modules(self.cfg)
-            return UnifiedSpeechT5U3FullShareModel(
+            trainable_modules, future_unfreeze_modules = _resolve_full_shared_baseline_route_freeze_modules(self.cfg)
+            return FullSharedBaselineModel(
                 asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
                 asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
                 tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
@@ -778,10 +462,10 @@ class UnifiedTask:
                 tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
             )
-        raise KeyError(f"Unsupported unified model: {model_name}")
-
-    def _flatten_targets(self, text_tokens: torch.Tensor, text_lens: torch.Tensor) -> torch.Tensor:
-        return torch.cat([text_tokens[index, : text_lens[index]] for index in range(text_tokens.shape[0])], dim=0)
+        raise KeyError(
+            "Unsupported unified model: "
+            f"{model_name}. Active unified surface only supports 'full_shared_baseline'."
+        )
 
     def _masked_l1(self, prediction: torch.Tensor, target: torch.Tensor, mel_lens: torch.Tensor) -> torch.Tensor:
         max_frames = prediction.shape[1]
@@ -817,50 +501,20 @@ class UnifiedTask:
         self,
         model: torch.nn.Module,
         batch: ASRBatch,
-        speaker_id: torch.Tensor,
-        ctc_loss: torch.nn.CTCLoss,
-        zc_speaker_adv_loss_weight: float,
-        za_speaker_cls_loss_weight: float,
     ) -> UnifiedStepOutput:
         output = model.forward_asr(batch)
-        if getattr(model, "uses_native_asr_loss", False):
-            total_loss = output["loss"]
-            sequence_frames = float(output["logits"].shape[1]) if "logits" in output else float(batch.audio_lens.max().item())
-            return UnifiedStepOutput(
-                losses={
-                    "native_model_loss": float(total_loss.item()),
-                    "total": float(total_loss.item()),
-                },
-                metrics={"sequence_frames": sequence_frames},
-                artifacts={"total_loss": total_loss},
+        if not getattr(model, "uses_native_asr_loss", False):
+            raise ValueError(
+                f"Active unified ASR route expects native SpeechT5 loss support, received {type(model).__name__}."
             )
-        log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
-        targets = self._flatten_targets(batch.text_tokens, batch.text_lens)
-        losses = {
-            "ctc": ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens)
-            * resolve_asr_ctc_loss_weight(self.cfg),
-        }
-        if str(self.cfg.model.name) == "unified_factorized":
-            losses.update(
-                compute_factorization_losses(
-                    zc_speaker_logits=output.get("speaker_logits_zc"),
-                    za_speaker_logits=output.get("speaker_logits_za"),
-                    f0_prediction=output.get("f0_prediction"),
-                    energy_prediction=output.get("energy_prediction"),
-                    speaker_id=speaker_id,
-                    audio=batch.audio,
-                    audio_lens=batch.audio_lens,
-                    sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
-                    zc_speaker_adv_loss_weight=zc_speaker_adv_loss_weight,
-                    za_speaker_cls_loss_weight=za_speaker_cls_loss_weight,
-                    f0_loss_weight=float(self.cfg.model.f0_loss_weight),
-                    energy_loss_weight=float(self.cfg.model.energy_loss_weight),
-                )
-            )
-        total_loss = sum(losses.values())
+        total_loss = output["loss"]
+        sequence_frames = float(output["logits"].shape[1]) if "logits" in output else float(batch.audio_lens.max().item())
         return UnifiedStepOutput(
-            losses={name: float(value.item()) for name, value in losses.items()} | {"total": float(total_loss.item())},
-            metrics={"sequence_frames": float(output["logits"].shape[1])},
+            losses={
+                "native_model_loss": float(total_loss.item()),
+                "total": float(total_loss.item()),
+            },
+            metrics={"sequence_frames": sequence_frames},
             artifacts={"total_loss": total_loss},
         )
 
@@ -993,7 +647,6 @@ class UnifiedTask:
                 is_primary=context.is_primary,
             )
             reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
-            ctc_loss = torch.nn.CTCLoss(blank=self.tokenizer.token_to_id["<pad>"], zero_infinity=True)
             last_loss = 0.0
             asr_steps = 0
             tts_steps = 0
@@ -1013,25 +666,15 @@ class UnifiedTask:
             for step_index in range(max_steps):
                 completed_steps = resumed_steps + step_index + 1
                 step_name = schedule[step_index % len(schedule)]
-                zc_speaker_adv_loss_weight, za_speaker_cls_loss_weight = resolve_staged_speaker_loss_weights(
-                    self.cfg,
-                    step_index=step_index,
-                    max_steps=max_steps,
-                )
                 optimizer.zero_grad(set_to_none=True)
                 if step_name == "asr":
                     if asr_iter is None:
                         raise RuntimeError("Unified training schedule requested an ASR step without building the ASR dataloader")
                     collated = next(asr_iter)
                     batch = _move_asr_batch(collated.batch, context.device)
-                    metadata = _move_asr_metadata(collated.metadata, context.device)
                     step_output = self._run_asr_step(
                         model,
                         batch,
-                        metadata.speaker_id,
-                        ctc_loss,
-                        zc_speaker_adv_loss_weight=zc_speaker_adv_loss_weight,
-                        za_speaker_cls_loss_weight=za_speaker_cls_loss_weight,
                     )
                     asr_steps += 1
                 else:
@@ -1043,7 +686,6 @@ class UnifiedTask:
                 total_loss = step_output.artifacts["total_loss"]
                 total_loss.backward()
                 _average_gradients(model, context)
-                apply_shared_grad_scale(model, shared_grad_scale=resolve_shared_grad_scale(self.cfg))
                 optimizer.step()
                 last_loss = float(total_loss.item())
                 readout_path = self._maybe_save_readout_checkpoint(
@@ -1099,9 +741,9 @@ def load_unified_checkpoint(cfg: DictConfig, device: torch.device | None = None)
         raise ValueError("Unified checkpoint-backed runs require experiment.checkpoint_path")
     map_location = "cpu" if device is None else device
     checkpoint = torch.load(checkpoint_path, map_location=map_location)
-    if checkpoint.get("task_name") != str(cfg.task.name):
+    if not task_names_are_compatible(str(cfg.task.name), str(checkpoint.get("task_name"))):
         raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {cfg.task.name}")
-    if checkpoint.get("model_name") != str(cfg.model.name):
+    if not model_names_are_compatible(str(cfg.model.name), str(checkpoint.get("model_name"))):
         raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {cfg.model.name}")
     task = UnifiedTask(cfg)
     model = task.build_model()
@@ -1134,7 +776,10 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     tts_mel_backend_name = str(cfg.data.tts.get("mel_backend", DEFAULT_TTS_MEL_BACKEND))
     tts_waveform_backend_name = str(cfg.experiment.get("tts_waveform_backend", DEFAULT_TTS_WAVEFORM_BACKEND))
     use_native_asr_route_eval = evaluate_asr and getattr(model, "uses_generate_asr", False)
-    ctc_loss = torch.nn.CTCLoss(blank=task.tokenizer.token_to_id["<pad>"], zero_infinity=True)
+    if evaluate_asr and not use_native_asr_route_eval:
+        raise ValueError(
+            f"Active unified evaluation expects native SpeechT5 ASR generation support, received {type(model).__name__}."
+        )
     asr_loader = task.build_asr_eval_dataloader() if evaluate_asr else None
     tts_loader = task.build_tts_eval_dataloader() if evaluate_tts else None
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
@@ -1157,16 +802,12 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     tts_predicted_lens: list[torch.Tensor] = []
     tts_reference_lens: list[torch.Tensor] = []
     tts_references: list[str] = []
-    blank_argmax_total = 0.0
-    blank_mass_total = 0.0
-    total_frames = 0
     references: list[str] = []
     greedy_hypotheses: list[str] = []
     beam_hypotheses: list[str] = []
     asr_utterance_ids: list[str] = []
     beam_size = int(cfg.experiment.get("asr_beam_size", 4))
     decode_limit = int(cfg.experiment.get("asr_decode_examples", 8))
-    blank_id = task.tokenizer.token_to_id["<pad>"]
     resolved_artifact_root = (
         Path(str(artifact_root))
         if artifact_root not in (None, "", "null")
@@ -1217,57 +858,26 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     with torch.no_grad():
         if evaluate_asr and asr_loader is not None:
             _persist_running_eval_summary("collect_asr_batches", stage_event="start")
-            if use_native_asr_route_eval:
-                for collated in _limit_batches(asr_loader, max_eval_batches):
-                    batch = _move_asr_batch(collated.batch, device)
-                    output = model.forward_asr(batch)
-                    greedy_output = model.generate_asr(batch, num_beams=1)
-                    beam_output = model.generate_asr(batch, num_beams=beam_size) if compute_asr_beam_metrics else None
-                    if batch.texts is None:
-                        raise ValueError("Unified SpeechT5 U1 ASR evaluation requires raw texts from ASRCollator")
-                    asr_utterance_ids.extend(collated.metadata.utterance_id)
-                    references.extend(batch.texts)
-                    greedy_hypotheses.extend([str(item).strip() for item in greedy_output["hypotheses"]])
-                    if beam_output is not None:
-                        beam_hypotheses.extend([str(item).strip() for item in beam_output["hypotheses"]])
-                    asr_loss_total += float(output["loss"].item())
-                    asr_batches += 1
-                    _persist_running_eval_summary("collect_asr_batches")
-                    if eval_progress_every_n_batches > 0 and asr_batches % eval_progress_every_n_batches == 0:
-                        print(
-                            f"[unified_eval] asr_batches={asr_batches} checkpoint={checkpoint_path.name}",
-                            flush=True,
-                        )
-            else:
-                for collated in _limit_batches(asr_loader, max_eval_batches):
-                    batch = _move_asr_batch(collated.batch, device)
-                    output = model.forward_asr(batch)
-                    probabilities = F.softmax(output["logits"], dim=-1)
-                    argmax_tokens = output["logits"].argmax(dim=-1)
-                    for row_probabilities, row_argmax, row_length in zip(
-                        probabilities, argmax_tokens, output["logit_lens"], strict=True
-                    ):
-                        length = int(row_length.item())
-                        blank_argmax_total += float((row_argmax[:length] == blank_id).float().sum().item())
-                        blank_mass_total += float(row_probabilities[:length, blank_id].sum().item())
-                        total_frames += length
-                    log_probs = F.log_softmax(output["logits"], dim=-1).transpose(0, 1)
-                    targets = task._flatten_targets(batch.text_tokens, batch.text_lens)
-                    asr_loss_total += float(ctc_loss(log_probs, targets, output["logit_lens"], batch.text_lens).item())
-                    asr_utterance_ids.extend(collated.metadata.utterance_id)
-                    references.extend(decode_references(task.tokenizer, batch.text_tokens, batch.text_lens))
-                    greedy_hypotheses.extend(ctc_greedy_decode(task.tokenizer, output["logits"], output["logit_lens"]))
-                    if compute_asr_beam_metrics:
-                        beam_hypotheses.extend(
-                            ctc_beam_decode(task.tokenizer, output["logits"], output["logit_lens"], beam_size=beam_size)
-                        )
-                    asr_batches += 1
-                    _persist_running_eval_summary("collect_asr_batches")
-                    if eval_progress_every_n_batches > 0 and asr_batches % eval_progress_every_n_batches == 0:
-                        print(
-                            f"[unified_eval] asr_batches={asr_batches} checkpoint={checkpoint_path.name}",
-                            flush=True,
-                        )
+            for collated in _limit_batches(asr_loader, max_eval_batches):
+                batch = _move_asr_batch(collated.batch, device)
+                output = model.forward_asr(batch)
+                greedy_output = model.generate_asr(batch, num_beams=1)
+                beam_output = model.generate_asr(batch, num_beams=beam_size) if compute_asr_beam_metrics else None
+                if batch.texts is None:
+                    raise ValueError("Unified SpeechT5 ASR evaluation requires raw texts from ASRCollator")
+                asr_utterance_ids.extend(collated.metadata.utterance_id)
+                references.extend(batch.texts)
+                greedy_hypotheses.extend([str(item).strip() for item in greedy_output["hypotheses"]])
+                if beam_output is not None:
+                    beam_hypotheses.extend([str(item).strip() for item in beam_output["hypotheses"]])
+                asr_loss_total += float(output["loss"].item())
+                asr_batches += 1
+                _persist_running_eval_summary("collect_asr_batches")
+                if eval_progress_every_n_batches > 0 and asr_batches % eval_progress_every_n_batches == 0:
+                    print(
+                        f"[unified_eval] asr_batches={asr_batches} checkpoint={checkpoint_path.name}",
+                        flush=True,
+                    )
 
         if evaluate_tts and tts_loader is not None:
             _persist_running_eval_summary("collect_tts_batches", stage_event="start")
@@ -1324,77 +934,41 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         greedy_non_empty_rate = 0.0 if not greedy_hypotheses else sum(1 for text in greedy_hypotheses if text != "") / len(greedy_hypotheses)
         greedy_wer = compute_wer(references, greedy_hypotheses)
         greedy_cer = compute_cer(references, greedy_hypotheses)
-        if use_native_asr_route_eval:
-            beam_non_empty_rate = (
-                0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
-            )
-            beam_wer = compute_wer(references, beam_hypotheses) if compute_asr_beam_metrics else greedy_wer
-            beam_cer = compute_cer(references, beam_hypotheses) if compute_asr_beam_metrics else greedy_cer
-            decode_sample_count = save_decode_samples(
-                artifact_root=resolved_artifact_root,
-                utterance_ids=asr_utterance_ids,
-                references=references,
-                greedy_hypotheses=greedy_hypotheses,
-                beam_hypotheses=beam_hypotheses if compute_asr_beam_metrics else greedy_hypotheses,
-                limit=decode_limit,
-            )
+        beam_non_empty_rate = (
+            0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
+        )
+        beam_wer = compute_wer(references, beam_hypotheses) if compute_asr_beam_metrics else greedy_wer
+        beam_cer = compute_cer(references, beam_hypotheses) if compute_asr_beam_metrics else greedy_cer
+        decode_sample_count = save_decode_samples(
+            artifact_root=resolved_artifact_root,
+            utterance_ids=asr_utterance_ids,
+            references=references,
+            greedy_hypotheses=greedy_hypotheses,
+            beam_hypotheses=beam_hypotheses if compute_asr_beam_metrics else greedy_hypotheses,
+            limit=decode_limit,
+        )
+        summary.update(
+            {
+                "asr_backend": "speecht5_seq2seq",
+                "asr_eval_batches": float(asr_batches),
+                "asr_seq2seq_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
+                "asr_greedy_non_empty_rate": greedy_non_empty_rate,
+                "asr_wer": greedy_wer,
+                "asr_cer": greedy_cer,
+                "asr_greedy_wer": greedy_wer,
+                "asr_greedy_cer": greedy_cer,
+                "asr_decode_sample_count": float(decode_sample_count),
+                "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
+            }
+        )
+        if compute_asr_beam_metrics:
             summary.update(
                 {
-                    "asr_backend": "speecht5_seq2seq",
-                    "asr_eval_batches": float(asr_batches),
-                    "asr_seq2seq_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
-                    "asr_greedy_non_empty_rate": greedy_non_empty_rate,
-                    "asr_wer": greedy_wer,
-                    "asr_cer": greedy_cer,
-                    "asr_greedy_wer": greedy_wer,
-                    "asr_greedy_cer": greedy_cer,
-                    "asr_decode_sample_count": float(decode_sample_count),
-                    "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
+                    "asr_beam_non_empty_rate": beam_non_empty_rate,
+                    "asr_beam_wer": beam_wer,
+                    "asr_beam_cer": beam_cer,
                 }
             )
-            if compute_asr_beam_metrics:
-                summary.update(
-                    {
-                        "asr_beam_non_empty_rate": beam_non_empty_rate,
-                        "asr_beam_wer": beam_wer,
-                        "asr_beam_cer": beam_cer,
-                    }
-                )
-        else:
-            summary.update(
-                {
-                    "asr_eval_batches": float(asr_batches),
-                    "asr_ctc_loss": 0.0 if asr_batches == 0 else asr_loss_total / asr_batches,
-                    "asr_blank_argmax_rate": 0.0 if total_frames == 0 else blank_argmax_total / total_frames,
-                    "asr_blank_probability_mass": 0.0 if total_frames == 0 else blank_mass_total / total_frames,
-                    "asr_greedy_non_empty_rate": greedy_non_empty_rate,
-                    "asr_wer": greedy_wer,
-                    "asr_cer": greedy_cer,
-                    "asr_greedy_wer": greedy_wer,
-                    "asr_greedy_cer": greedy_cer,
-                }
-            )
-            if compute_asr_beam_metrics:
-                beam_non_empty_rate = 0.0 if not beam_hypotheses else sum(1 for text in beam_hypotheses if text != "") / len(beam_hypotheses)
-                beam_wer = compute_wer(references, beam_hypotheses)
-                beam_cer = compute_cer(references, beam_hypotheses)
-                decode_sample_count = save_decode_samples(
-                    artifact_root=resolved_artifact_root,
-                    utterance_ids=asr_utterance_ids,
-                    references=references,
-                    greedy_hypotheses=greedy_hypotheses,
-                    beam_hypotheses=beam_hypotheses,
-                    limit=decode_limit,
-                )
-                summary.update(
-                    {
-                        "asr_beam_non_empty_rate": beam_non_empty_rate,
-                        "asr_beam_wer": beam_wer,
-                        "asr_beam_cer": beam_cer,
-                        "asr_decode_sample_count": float(decode_sample_count),
-                        "asr_decode_sample_path": str(resolved_artifact_root / "decode_samples.json"),
-                    }
-                )
 
     if evaluate_tts:
         predicted_stack = torch.cat(tts_predicted_lens, dim=0) if tts_predicted_lens else torch.zeros(0, dtype=torch.long)

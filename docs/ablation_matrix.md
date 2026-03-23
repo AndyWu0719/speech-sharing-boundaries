@@ -1,65 +1,74 @@
 # Ablation Matrix
 
-## Surface Split
+## Current Active Matrix
 
-Current status: the canonical Phase B matrix remains implemented but deferred. The active TTS mainline is the warm-start A1-TTS baseline, while U2 and U3 are preserved as evidence rather than active launch targets.
+The repository is now narrowed to one completed full-share baseline plus the single-task surfaces needed to interpret it.
 
-| Task Surface | Model Leaf | Status | Role |
-| --- | --- | --- | --- |
-| `asr_only` | `asr_ctc` | active-guard | ASR anchor baseline and small/fast regression guard |
-| `asr_only` | `asr_speecht5_warmstart_a1` | active-prep | pretrained-compatible ASR anchor-prep row for the next unified phase |
-| `tts_only` | `tts_mel` | frozen-anchor | legacy TTS anchor baseline |
-| `tts_only` | `tts_speecht5_external_control` | active-control | eval-only SpeechT5 control that validates the TTS eval stack |
-| `tts_only` | `tts_speecht5_repair_u2` | historical-evidence | teacher-forced improvement with free-running over-generation; preserved for failure analysis |
-| `tts_only` | `tts_speecht5_faithful_u3` | historical-no-go | scratch SpeechT5-faithful row; preserved as no-go evidence, not active mainline |
-| `tts_only` | `tts_speecht5_warmstart_a1` | active-mainline | validated warm-start TTS-only baseline and current chassis for downstream reuse; legacy alias `tts_speecht5_warmstart_u4a` kept for historical evidence |
-| `unified_shared_trunk` | `unified_shared_trunk` | frozen-u0 | legacy U0 unified engineering baseline, currently deferred |
-| `unified_full_share` | `unified_full_share_300m` | protected | canonical Phase B comparison row |
-| `unified_shared_trunk` | `unified_shared_trunk_300m` | protected | canonical Phase B comparison row |
-| `unified_factorized_content_only` | `unified_factorized_content_only_300m` | protected | canonical Phase B hypothesis row |
-| `unified_factorized` | `unified_factorized` | compatibility-only | legacy exploratory row, not the canonical hypothesis surface |
+| Surface | Task | Model | Status | Role |
+| --- | --- | --- | --- | --- |
+| ASR anchor | `asr_only` | `asr_speecht5_warmstart_a1` | retained | single-task ASR anchor on the SpeechT5 family |
+| TTS control | `tts_only` | `tts_speecht5_external_control` | retained | eval-only external SpeechT5 control |
+| TTS warm-start anchor | `tts_only` | `tts_speecht5_warmstart_a1` | retained | single-task TTS anchor |
+| Unified full-share | `full_shared_baseline` | `full_shared_baseline` | completed | canonical full-share baseline |
 
-## Phase B Sharing Matrix
+## Full-Share Reporting Contract
 
-| Axis | Values |
+Primary training/eval surface:
+
+- train:
+  - LibriSpeech `train-clean-100 + train-clean-360`
+  - LibriTTS `train-clean-100 + train-clean-360`
+- eval:
+  - LibriSpeech `dev-clean`
+  - LibriTTS `dev-clean`
+- secondary TTS diagnosis:
+  - speaker-preserving holdout
+
+Current reporting checkpoints:
+
+- balanced full-share checkpoint: `step70000`
+- ASR-best checkpoint: `step100000`
+
+## Next Matched Comparison Matrix
+
+The next phase is not a broad search. It is a controlled comparison.
+
+Required next rows:
+
+| Surface | Goal |
 | --- | --- |
-| Canonical family | SpeechT5-like continuous encoder-decoder |
-| Sharing regime | `unified_full_share`, `unified_shared_trunk`, `unified_factorized_content_only` |
-| Canonical model leaves | `unified_full_share_300m`, `unified_shared_trunk_300m`, `unified_factorized_content_only_300m` |
-| Data leaves | identical across rows |
-| Trainer schedule | identical across rows |
-| Readout steps | identical across rows |
-| Runtime | identical across rows, default GPUs `2,3` |
-| Capacity budget | approximately `300M`, closely matched across rows |
+| matched ASR-only control | measure single-task ASR on the same architecture family used by unified |
+| matched TTS-only control | measure single-task TTS on the same architecture family used by unified |
+| matched factorized unified | compare factorized sharing boundary against the frozen full-share baseline |
 
-## Deferred Beyond First Sharing Comparison
+## Matching Constraints For The Next Phase
 
-| Axis | Values |
-| --- | --- |
-| `private_tts_tail_control` | revisit only after the main three-row structure comparison |
-| `grl_scale` | revisit only after Phase B structure comparison |
-| injection position | revisit only after Phase B structure comparison |
-| staged/ramped training | revisit only after Phase B structure comparison |
-| ASR/TTS ratio variants | revisit only after Phase B structure comparison |
-| acoustic latent size | revisit only after Phase B structure comparison |
-| external GPA-style comparison | report separately from the main internal mechanism table |
+The factorized matrix must keep fixed:
 
-## Reporting Contract
+- clean-only train splits
+- dev-clean primary eval
+- same cache surfaces
+- same checkpoint/readout cadence
+- same W&B and local logging behavior
+- same official-base conversion source
+- same speaker conditioning family
 
-Every active Phase A run logs:
+Only the sharing boundary may change.
 
-- train and held-out data leaves
-- checkpoint path
-- ASR decode metrics and decode samples
-- TTS synthesis metrics and artifact panel
-- GPU/runtime metadata
-- the explicit TTS eval profile used for that readout (`fast` for staged monitoring, `full` for canonical final reporting)
+## Comparison Questions
 
-Every Phase B sharing-comparison run additionally logs:
+The next ablation stage should answer:
 
-- matched model-width/depth settings for all unified rows
-- a note explaining any unavoidable parameter-count mismatch
-- the exact unified row name and sharing regime
-- the exact canonical model leaf used for that row
-- runtime/preflight and CLI smoke coverage for the canonical launch pair
-- held-out ASR and TTS metrics from the same checkpoint family
+1. does unified training hurt the matched single-task routes relative to their single-task controls?
+2. does factorization reduce that harm?
+3. does factorization improve the ASR/TTS balance compared with full-share?
+
+## Not In Scope For The Next Matrix
+
+Do not reopen these during the first factorized pass:
+
+- legacy shared-trunk families
+- old U-full fallback rows
+- repair-only TTS variants as main comparison units
+- unrelated architecture families
+- broad data-scale expansion beyond pure clean
