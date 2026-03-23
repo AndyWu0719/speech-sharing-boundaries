@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+import hashlib
+import json
 import math
 from pathlib import Path
 from typing import Iterable
@@ -80,6 +82,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         exclude_manifest: str | Path | None = None,
         mel_cache_dir: str | Path | None = None,
         speaker_embedding_cache_dir: str | Path | None = None,
+        index_cache_dir: str | Path | None = None,
         speaker_id_mode: str = "stable_corpus_id",
         speecht5_processor_name_or_path: str = "microsoft/speecht5_tts",
         speecht5_local_files_only: bool = False,
@@ -105,6 +108,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         self.speaker_embedding_cache_dir = (
             None if speaker_embedding_cache_dir in (None, "", "null") else Path(speaker_embedding_cache_dir)
         )
+        self.index_cache_dir = None if index_cache_dir in (None, "", "null") else Path(index_cache_dir)
         self.speecht5_processor_name_or_path = str(speecht5_processor_name_or_path)
         self.speecht5_local_files_only = bool(speecht5_local_files_only)
         self.speecht5_cache_dir = None if speecht5_cache_dir in (None, "", "null") else str(Path(speecht5_cache_dir))
@@ -165,8 +169,7 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             )
         else:
             raise ValueError(f"Unsupported LibriTTS mel backend: {mel_backend}")
-        self.items = self._scan_items()
-        self.reference_items = self._scan_reference_items()
+        self.items, self.reference_items = self._load_or_scan_cached_indexes()
         if self.max_speakers is not None:
             if self.max_speakers <= 0:
                 raise ValueError("LibriTTSDataset max_speakers must be positive when provided")
@@ -308,8 +311,13 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             raise ValueError(f"No LibriTTS utterances found under {self.root} for splits {self.splits}")
         return items
 
-    def _scan_reference_items(self) -> list[tuple[str, Path, str]]:
+    def _scan_reference_items(
+        self,
+        items: list[tuple[str, Path, str]] | None = None,
+    ) -> list[tuple[str, Path, str]]:
         if self.reference_splits == self.splits:
+            if items is not None:
+                return list(items)
             return list(self.items)
         reference_items: list[tuple[str, Path, str]] = []
         for split_name in self.reference_splits:
@@ -327,6 +335,77 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
                 f"No LibriTTS reference utterances found under {self.root} for reference splits {self.reference_splits}"
             )
         return reference_items
+
+    def _index_cache_metadata(self) -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "dataset": "libritts",
+            "root": str(self.root.resolve()),
+            "splits": list(self.splits),
+            "reference_splits": list(self.reference_splits),
+            "sample_rate_hz": self.sample_rate_hz,
+            "n_fft": self.n_fft,
+            "hop_length": self.hop_length,
+            "win_length": self.win_length,
+            "n_mels": self.n_mels,
+            "mel_backend": self.mel_backend,
+            "max_mel_frames": self.max_mel_frames,
+            "overlength_policy": self.overlength_policy,
+            "exclude_utterance_ids": sorted(self.exclude_utterance_ids),
+        }
+
+    def _index_cache_path(self) -> Path | None:
+        if self.index_cache_dir is None:
+            return None
+        payload = json.dumps(self._index_cache_metadata(), sort_keys=True)
+        digest = hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+        return self.index_cache_dir / f"libritts_{digest}.pt"
+
+    def _serialize_index_items(self, items: list[tuple[str, Path, str]]) -> list[dict[str, str]]:
+        return [
+            {
+                "speaker_key": speaker_key,
+                "audio_path": str(audio_path),
+                "text": text,
+            }
+            for speaker_key, audio_path, text in items
+        ]
+
+    def _deserialize_index_items(self, items: list[dict[str, str]]) -> list[tuple[str, Path, str]]:
+        return [
+            (
+                str(item["speaker_key"]),
+                Path(item["audio_path"]),
+                str(item["text"]),
+            )
+            for item in items
+        ]
+
+    def _load_or_scan_cached_indexes(self) -> tuple[list[tuple[str, Path, str]], list[tuple[str, Path, str]]]:
+        cache_path = self._index_cache_path()
+        if cache_path is not None and cache_path.exists():
+            payload = torch.load(cache_path, map_location="cpu")
+            if payload.get("metadata") == self._index_cache_metadata():
+                self.filtered_overlength_count = int(payload.get("filtered_overlength_count", 0))
+                return (
+                    self._deserialize_index_items(payload["items"]),
+                    self._deserialize_index_items(payload["reference_items"]),
+                )
+
+        items = self._scan_items()
+        reference_items = self._scan_reference_items(items)
+        if cache_path is not None:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {
+                    "metadata": self._index_cache_metadata(),
+                    "filtered_overlength_count": int(self.filtered_overlength_count),
+                    "items": self._serialize_index_items(items),
+                    "reference_items": self._serialize_index_items(reference_items),
+                },
+                cache_path,
+            )
+        return items, reference_items
 
     def _select_same_speaker_reference_path(self, *, speaker_key: str, utterance_id: str) -> Path:
         candidates = self.reference_pool_by_speaker.get(speaker_key, [])

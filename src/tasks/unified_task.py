@@ -442,6 +442,7 @@ class UnifiedTask:
             split=_to_plain_value(split),
             sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
             max_speakers=None if self.cfg.data.asr.get("max_speakers") is None else int(self.cfg.data.asr.max_speakers),
+            index_cache_dir=self.cfg.data.asr.get("index_cache_dir"),
         )
 
     def build_tts_dataset(self, split_override: object | None = None) -> LibriTTSDataset:
@@ -481,6 +482,7 @@ class UnifiedTask:
             exclude_manifest=exclude_manifest,
             mel_cache_dir=self.cfg.data.tts.get("mel_cache_dir"),
             speaker_embedding_cache_dir=self.cfg.data.tts.get("speaker_embedding_cache_dir"),
+            index_cache_dir=self.cfg.data.tts.get("index_cache_dir"),
             speaker_id_mode=str(self.cfg.data.tts.get("speaker_id_mode", "stable_corpus_id")),
             speecht5_processor_name_or_path=speecht5_processor_name_or_path,
             speecht5_local_files_only=speecht5_local_files_only,

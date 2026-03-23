@@ -10,6 +10,7 @@ asr:
   sample_rate_hz: 16000
   batch_size: 4
   num_workers: 4
+  index_cache_dir: /data0/determined/users/andywu/workplace/artifacts/dataset_indexes/librispeech
   max_speakers: null
   n_fft: 400
   hop_length: 160
@@ -40,6 +41,7 @@ tts:
   speecht5_processor_name_or_path: microsoft/speecht5_tts
   speecht5_local_files_only: true
   speecht5_cache_dir: null
+  index_cache_dir: /data0/determined/users/andywu/workplace/artifacts/dataset_indexes/libritts
   mel_cache_dir: null
   speaker_embedding_cache_dir: /data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R
   max_mel_frames: 2560

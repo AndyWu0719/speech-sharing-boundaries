@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 from typing import Iterable
 
@@ -22,13 +24,15 @@ class LibriSpeechDataset(Dataset[LibriSpeechItem]):
         split: str | Iterable[str],
         sample_rate_hz: int = 16000,
         max_speakers: int | None = None,
+        index_cache_dir: str | Path | None = None,
     ) -> None:
         self.root = Path(root)
         self.split = split
         self.splits = self._normalize_splits(split)
         self.sample_rate_hz = sample_rate_hz
         self.max_speakers = max_speakers
-        self.items = self._scan_items()
+        self.index_cache_dir = None if index_cache_dir in (None, "", "null") else Path(index_cache_dir)
+        self.items = self._load_or_scan_items()
         if self.max_speakers is not None:
             if self.max_speakers <= 0:
                 raise ValueError("LibriSpeechDataset max_speakers must be positive when provided")
@@ -63,6 +67,56 @@ class LibriSpeechDataset(Dataset[LibriSpeechItem]):
                     items.append((speaker_key, utterance_id, audio_path, text))
         if not items:
             raise ValueError(f"No LibriSpeech transcript items found under {self.root} for splits {self.splits}")
+        return items
+
+    def _index_cache_metadata(self) -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "dataset": "librispeech",
+            "root": str(self.root.resolve()),
+            "splits": list(self.splits),
+        }
+
+    def _index_cache_path(self) -> Path | None:
+        if self.index_cache_dir is None:
+            return None
+        payload = json.dumps(self._index_cache_metadata(), sort_keys=True)
+        digest = hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+        return self.index_cache_dir / f"librispeech_{digest}.pt"
+
+    def _load_or_scan_items(self) -> list[tuple[str, str, Path, str]]:
+        cache_path = self._index_cache_path()
+        if cache_path is not None and cache_path.exists():
+            payload = torch.load(cache_path, map_location="cpu")
+            if payload.get("metadata") == self._index_cache_metadata():
+                return [
+                    (
+                        str(item["speaker_key"]),
+                        str(item["utterance_id"]),
+                        Path(item["audio_path"]),
+                        str(item["text"]),
+                    )
+                    for item in payload["items"]
+                ]
+
+        items = self._scan_items()
+        if cache_path is not None:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {
+                    "metadata": self._index_cache_metadata(),
+                    "items": [
+                        {
+                            "speaker_key": speaker_key,
+                            "utterance_id": utterance_id,
+                            "audio_path": str(audio_path),
+                            "text": text,
+                        }
+                        for speaker_key, utterance_id, audio_path, text in items
+                    ],
+                },
+                cache_path,
+            )
         return items
 
     def __len__(self) -> int:

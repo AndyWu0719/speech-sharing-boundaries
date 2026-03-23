@@ -79,6 +79,7 @@ class ASRTask:
             root=Path(dataset_root),
             split=str(split),
             sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+            index_cache_dir=self.cfg.data.get("index_cache_dir"),
         )
 
     def build_dataloader(self) -> DataLoader:

@@ -527,6 +527,28 @@ def test_unified_speecht5_u3_full_share_clean100k_surface_uses_pure_clean_traini
     assert cfg.experiment.eval_modalities == "all"
 
 
+def test_unified_speecht5_u3_full_share_clean100k_sweep_eval_surface_is_fast_and_artifact_light() -> None:
+    cfg = compose_config(
+        "task=unified_speecht5_u3_full_share",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        "model=unified_speecht5_u3_full_share",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        "experiment=phasea_unified_speecht5_u3_full_share_clean100k_sweep_eval",
+    )
+
+    assert cfg.task.name == "unified_speecht5_u3_full_share"
+    assert cfg.data.dataset_name == "unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment"
+    assert cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_clean100k_sweep_eval"
+    assert cfg.experiment.eval_batches == 0
+    assert cfg.experiment.eval_modalities == "all"
+    assert cfg.experiment.tts_eval_profile == "fast"
+    assert cfg.experiment.tts_save_artifacts is False
+    assert cfg.experiment.tts_artifact_examples == 0
+    assert cfg.experiment.tts_metric_examples == 0
+    assert cfg.experiment.asr_decode_examples == 0
+    assert cfg.experiment.compute_asr_beam_metrics is True
+
+
 def test_unified_speecht5_u_full_leaves_compose_with_explicit_official_base_fallback_contract() -> None:
     cfg = compose_config(
         "task=unified_speecht5_u_full",

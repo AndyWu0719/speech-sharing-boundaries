@@ -165,6 +165,7 @@ class TTSTask:
             exclude_manifest=exclude_manifest,
             mel_cache_dir=self.cfg.data.get("mel_cache_dir"),
             speaker_embedding_cache_dir=self.cfg.data.get("speaker_embedding_cache_dir"),
+            index_cache_dir=self.cfg.data.get("index_cache_dir"),
             speaker_id_mode=str(self.cfg.data.get("speaker_id_mode", "stable_corpus_id")),
             speecht5_processor_name_or_path=speecht5_processor_name_or_path,
             speecht5_local_files_only=speecht5_local_files_only,
