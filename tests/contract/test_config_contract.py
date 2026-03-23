@@ -519,6 +519,7 @@ def test_unified_speecht5_u3_full_share_clean100k_surface_uses_pure_clean_traini
     assert cfg.data.tts.eval_split == "dev-clean"
     assert cfg.data.tts.secondary_eval_split == "eval-heldout"
     assert cfg.data.tts.reference_mode == "same_speaker_audio"
+    assert cfg.data.tts.mel_cache_dir == "/data0/determined/users/andywu/workplace/artifacts/mel_cache/speecht5_tts/LibriTTS_R"
     assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
     assert cfg.trainer.max_steps == 100000
     assert cfg.trainer.log_every_n_steps == 10
@@ -703,6 +704,10 @@ def test_phasea_recipe_leaves_encode_new_budgets_and_readouts() -> None:
     assert unified_u3_cfg.trainer.max_steps == 100000
     assert unified_u3_cfg.trainer.log_every_n_steps == 10
     assert unified_u3_cfg.experiment.name == "phasea_unified_speecht5_u3_full_share_clean100k"
+    assert (
+        unified_u3_cfg.data.tts.mel_cache_dir
+        == "/data0/determined/users/andywu/workplace/artifacts/mel_cache/speecht5_tts/LibriTTS_R"
+    )
     assert list(unified_u3_cfg.experiment.readout_steps) == [
         10000,
         20000,

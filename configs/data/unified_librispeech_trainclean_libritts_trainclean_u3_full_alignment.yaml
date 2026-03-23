@@ -42,7 +42,7 @@ tts:
   speecht5_local_files_only: true
   speecht5_cache_dir: null
   index_cache_dir: /data0/determined/users/andywu/workplace/artifacts/dataset_indexes/libritts
-  mel_cache_dir: null
+  mel_cache_dir: /data0/determined/users/andywu/workplace/artifacts/mel_cache/speecht5_tts/LibriTTS_R
   speaker_embedding_cache_dir: /data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R
   max_mel_frames: 2560
   overlength_policy: filter

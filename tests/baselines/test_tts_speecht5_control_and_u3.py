@@ -171,6 +171,7 @@ def test_run_external_speecht5_control_eval_reports_diagnostics(monkeypatch, tmp
         "data.reference_splits=[train-clean-100]",
         "model.speaker_embedding_backend=debug_constant",
         "experiment.eval_batches=1",
+        "experiment.tts_eval_profile=fast",
         f"experiment.artifact_root={artifact_root}",
     )
 
@@ -574,6 +575,7 @@ def test_tts_faithful_u3_narrow_train_and_eval_path(monkeypatch, tmp_path: Path)
         "data.split=train-clean-100",
         "+data.eval_split=train-clean-100",
         "experiment.eval_batches=1",
+        "experiment.tts_eval_profile=fast",
         f"experiment.checkpoint_path={checkpoint_path}",
         f"experiment.artifact_root={artifact_root}",
     )

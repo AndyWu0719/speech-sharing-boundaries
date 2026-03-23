@@ -454,6 +454,35 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
         relative_path = audio_path.relative_to(self.root)
         return self.speaker_embedding_cache_dir / relative_path.with_suffix(".pt")
 
+    def _mel_cache_path(self, audio_path: Path) -> Path:
+        if self.mel_cache_dir is None:
+            raise ValueError("mel_cache_dir is not configured")
+        relative_path = audio_path.relative_to(self.root)
+        return self.mel_cache_dir / relative_path.with_suffix(".pt")
+
+    def _load_cached_mel(self, audio_path: Path) -> torch.Tensor | None:
+        if self.mel_cache_dir is None:
+            return None
+        cache_path = self._mel_cache_path(audio_path)
+        if not cache_path.exists():
+            return None
+        payload = torch.load(cache_path, map_location="cpu")
+        if isinstance(payload, dict):
+            payload = payload.get("mel", payload)
+        if not isinstance(payload, torch.Tensor):
+            raise TypeError(f"Mel cache entry must be a torch.Tensor, received {type(payload).__name__}")
+        mel = payload.detach().cpu().float()
+        if mel.ndim != 2:
+            raise ValueError(f"Mel cache entry must have shape [frames, n_mels], received {tuple(mel.shape)}")
+        return mel
+
+    def _save_cached_mel(self, audio_path: Path, mel: torch.Tensor) -> None:
+        if self.mel_cache_dir is None:
+            return
+        cache_path = self._mel_cache_path(audio_path)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"mel": mel.detach().cpu().float()}, cache_path)
+
     def _load_cached_speaker_embedding(self, audio_path: Path) -> torch.Tensor:
         cache_path = self._speaker_embedding_cache_path(audio_path)
         if not cache_path.exists():
@@ -479,42 +508,45 @@ class LibriTTSDataset(Dataset[LibriTTSItem]):
             )
         return embedding
 
-    def __getitem__(self, index: int) -> LibriTTSItem:
-        speaker_key, audio_path, text = self.items[index]
-        utterance_id = audio_path.stem
+    def _load_resampled_audio(self, audio_path: Path) -> torch.Tensor:
         audio, sample_rate_hz = torchaudio.load(audio_path)
         audio = audio.mean(dim=0)
         if sample_rate_hz != self.sample_rate_hz:
             audio = torchaudio.functional.resample(audio, sample_rate_hz, self.sample_rate_hz)
+        return audio
 
+    def _compute_mel(self, audio: torch.Tensor) -> torch.Tensor:
         if self.mel_backend == "hifigan_v3_ljspeech":
-            mel = self.mel_transform(audio.unsqueeze(0)).squeeze(0).transpose(0, 1)
-        elif self.mel_backend == "speecht5_tts":
-            mel = self.mel_transform(
+            return self.mel_transform(audio.unsqueeze(0)).squeeze(0).transpose(0, 1)
+        if self.mel_backend == "speecht5_tts":
+            return self.mel_transform(
                 audio_target=audio.cpu().numpy(),
                 sampling_rate=self.sample_rate_hz,
                 return_tensors="pt",
             )["input_values"].squeeze(0)
-        else:
-            mel = torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
+        return torch.log(self.mel_transform(audio).clamp_min(1e-5)).transpose(0, 1)
+
+    def __getitem__(self, index: int) -> LibriTTSItem:
+        speaker_key, audio_path, text = self.items[index]
+        utterance_id = audio_path.stem
+        audio: torch.Tensor | None = None
+        mel = self._load_cached_mel(audio_path)
+        if mel is None:
+            audio = self._load_resampled_audio(audio_path)
+            mel = self._compute_mel(audio)
+            self._save_cached_mel(audio_path, mel)
         reference_audio_path: Path | None = None
         ref_audio: torch.Tensor | None = None
         ref_mel: torch.Tensor | None = None
         if self.reference_mode == "audio":
             reference_audio_path = audio_path
-            ref_audio = audio
+            if self.speaker_embedding_cache_dir is None:
+                ref_audio = audio if audio is not None else self._load_resampled_audio(audio_path)
         elif self.reference_mode == "same_speaker_audio":
             reference_path = self._select_same_speaker_reference_path(speaker_key=speaker_key, utterance_id=utterance_id)
             reference_audio_path = reference_path
-            reference_audio, reference_sample_rate_hz = torchaudio.load(reference_path)
-            reference_audio = reference_audio.mean(dim=0)
-            if reference_sample_rate_hz != self.sample_rate_hz:
-                reference_audio = torchaudio.functional.resample(
-                    reference_audio,
-                    reference_sample_rate_hz,
-                    self.sample_rate_hz,
-                )
-            ref_audio = reference_audio
+            if self.speaker_embedding_cache_dir is None:
+                ref_audio = self._load_resampled_audio(reference_path)
         elif self.reference_mode == "mel":
             ref_mel = mel
         elif self.reference_mode != "none":
