@@ -226,11 +226,12 @@ def test_transcribe_waveforms_with_asr_backend_batches_and_uses_requested_device
         sample_rate_hz=16_000,
         backend_name="torchaudio_wav2vec2_asr_base_960h",
         device=torch.device("cpu"),
+        batch_size=1,
     )
 
     assert hypotheses == ["a", "a"]
     assert seen_devices == [torch.device("cpu")]
-    assert seen_batch_shapes == [(2, 12)]
+    assert seen_batch_shapes == [(1, 12), (1, 8)]
 
 
 def test_render_mels_to_waveforms_with_griffin_lim_handles_short_mels() -> None:
@@ -271,7 +272,7 @@ def test_summarize_generated_tts_outputs_fast_profile_skips_waveform_objective_m
     monkeypatch.setattr("src.evaluation.tts_metrics.render_mels_to_waveforms", fake_render)
     monkeypatch.setattr(
         "src.evaluation.tts_metrics.transcribe_waveforms_with_asr_backend",
-        lambda waveforms, sample_rate_hz, backend_name, device=None: ["shared content" for _ in waveforms],
+        lambda waveforms, sample_rate_hz, backend_name, device=None, batch_size=8: ["shared content" for _ in waveforms],
     )
     monkeypatch.setattr(
         "src.evaluation.tts_metrics.compute_waveform_objective_metrics",

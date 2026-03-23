@@ -840,6 +840,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         reference_waveforms=reference_waveforms,
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
         device=device,
+        asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
         progress_callback=_build_summary_progress_callback("teacher_forced"),
     )
     generated_summary = summarize_generated_tts_outputs(
@@ -858,6 +859,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         reference_waveforms=reference_waveforms,
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
         device=device,
+        asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
         progress_callback=_build_summary_progress_callback("free_running"),
     )
 

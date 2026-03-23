@@ -1434,6 +1434,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
             device=device,
+            asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
             progress_callback=_build_summary_progress_callback("teacher_forced"),
         )
         generated_tts_summary = summarize_generated_tts_outputs(
@@ -1450,6 +1451,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
             device=device,
+            asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
             progress_callback=_build_summary_progress_callback("free_running"),
         )
         summary.update(

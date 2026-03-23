@@ -378,6 +378,7 @@ def transcribe_waveforms_with_asr_backend(
     sample_rate_hz: int,
     backend_name: str = DEFAULT_TTS_ASR_BACKEND,
     device: torch.device | None = None,
+    batch_size: int = 8,
 ) -> list[str]:
     if backend_name == DEBUG_TTS_ASR_BACKEND:
         return ["" for _ in waveforms]
@@ -399,13 +400,18 @@ def transcribe_waveforms_with_asr_backend(
     if not prepared_waveforms:
         return []
 
-    padded_waveforms = pad_sequence(prepared_waveforms, batch_first=True).to(resolved_device)
+    if batch_size <= 0:
+        raise ValueError(f"TTS intelligibility ASR batch_size must be positive, received {batch_size}")
+
     hypotheses: list[str] = []
     with torch.no_grad():
-        emissions, _ = model(padded_waveforms)
-        for emission in emissions:
-            token_ids = emission.argmax(dim=-1).cpu().tolist()
-            hypotheses.append(_TEXT_NORMALIZER.normalize(_decode_torchaudio_ctc_tokens(token_ids, labels)))
+        for start_index in range(0, len(prepared_waveforms), batch_size):
+            batch_waveforms = prepared_waveforms[start_index : start_index + batch_size]
+            padded_waveforms = pad_sequence(batch_waveforms, batch_first=True).to(resolved_device)
+            emissions, _ = model(padded_waveforms)
+            for emission in emissions:
+                token_ids = emission.argmax(dim=-1).cpu().tolist()
+                hypotheses.append(_TEXT_NORMALIZER.normalize(_decode_torchaudio_ctc_tokens(token_ids, labels)))
     return hypotheses
 
 
@@ -659,6 +665,7 @@ def summarize_generated_tts_outputs(
     reference_waveforms: list[torch.Tensor] | None = None,
     prepared_reference_waveforms_for_metrics: list[torch.Tensor] | None = None,
     device: torch.device | None = None,
+    asr_batch_size: int = 8,
     progress_callback=None,
 ) -> dict[str, object]:
     if eval_profile not in (TTS_EVAL_PROFILE_FAST, TTS_EVAL_PROFILE_FULL):
@@ -713,6 +720,7 @@ def summarize_generated_tts_outputs(
         sample_rate_hz=sample_rate_hz,
         backend_name=asr_backend_name,
         device=device,
+        batch_size=asr_batch_size,
     )
     _emit_progress("asr_intelligibility", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
     summary = summarize_tts_intelligibility(references, hypotheses, backend_name=asr_backend_name)
