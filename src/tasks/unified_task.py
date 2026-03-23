@@ -324,8 +324,12 @@ class UnifiedTask:
             index_cache_dir=self.cfg.data.asr.get("index_cache_dir"),
         )
 
-    def build_tts_dataset(self, split_override: object | None = None) -> LibriTTSDataset:
-        dataset_root = self.cfg.data.tts.get("dataset_root")
+    def build_tts_dataset(
+        self,
+        split_override: object | None = None,
+        dataset_root_override: object | None = None,
+    ) -> LibriTTSDataset:
+        dataset_root = self.cfg.data.tts.get("dataset_root") if dataset_root_override is None else dataset_root_override
         if not dataset_root:
             raise ValueError("Unified TTS path requires data.tts.dataset_root to be set")
         split = self.cfg.data.tts.get("split") if split_override is None else split_override
@@ -421,8 +425,12 @@ class UnifiedTask:
 
     def build_tts_eval_dataloader(self) -> DataLoader:
         eval_split = self.cfg.data.tts.get("eval_split")
+        eval_dataset_root = self.cfg.data.tts.get("eval_dataset_root")
         return DataLoader(
-            self.build_tts_dataset(split_override=None if eval_split is None else _to_plain_value(eval_split)),
+            self.build_tts_dataset(
+                split_override=None if eval_split is None else _to_plain_value(eval_split),
+                dataset_root_override=None if eval_dataset_root in (None, "", "null") else _to_plain_value(eval_dataset_root),
+            ),
             batch_size=int(self.cfg.data.tts.get("eval_batch_size", self.cfg.data.tts.batch_size)),
             shuffle=False,
             num_workers=int(self.cfg.data.tts.num_workers),

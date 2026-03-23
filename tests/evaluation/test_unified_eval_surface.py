@@ -203,3 +203,32 @@ def test_unified_eval_caps_expensive_tts_metrics_to_metric_examples(
     assert summary["status"] == "completed"
     assert summary["tts_generated_examples"] == 2.0
     assert calls["expensive_examples"] == 1
+
+
+def test_unified_eval_tts_dataloader_uses_eval_dataset_root(
+    tmp_path: Path,
+    monkeypatch,
+    patch_fake_u3_speecht5: None,
+) -> None:
+    cfg, _ = _build_checkpoint_backed_u3_eval_cfg(
+        tmp_path,
+        monkeypatch,
+        patch_fake_u3_speecht5,
+        "data.tts.dataset_root=/tmp/train-root",
+        "data.tts.eval_dataset_root=/tmp/eval-root",
+        "data.tts.eval_split=dev-clean",
+    )
+    task = UnifiedTask(cfg)
+    captured: dict[str, object] = {}
+
+    def _fake_build_tts_dataset(self, split_override=None, dataset_root_override=None):
+        captured["split_override"] = split_override
+        captured["dataset_root_override"] = dataset_root_override
+        return []
+
+    monkeypatch.setattr(UnifiedTask, "build_tts_dataset", _fake_build_tts_dataset)
+
+    task.build_tts_eval_dataloader()
+
+    assert captured["split_override"] == "dev-clean"
+    assert captured["dataset_root_override"] == "/tmp/eval-root"
