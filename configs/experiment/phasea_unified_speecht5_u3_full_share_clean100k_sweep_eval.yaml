@@ -18,3 +18,5 @@ asr_decode_examples: 0
 compute_asr_beam_metrics: true
 tts_metric_examples: 0
 tts_save_artifacts: false
+eval_progress_every_n_batches: 25
+eval_summary_path: null

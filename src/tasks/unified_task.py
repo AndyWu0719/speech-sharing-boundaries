@@ -111,6 +111,14 @@ def _normalize_split_for_summary(value: object) -> str:
     return str(plain_value)
 
 
+def _persist_eval_summary(summary_path: object, summary: dict[str, float | str]) -> None:
+    if summary_path in (None, "", "null"):
+        return
+    resolved_path = Path(str(summary_path))
+    resolved_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_path.write_text(json.dumps(summary, indent=2, sort_keys=True))
+
+
 def _secondary_worker() -> bool:
     return int(os.environ.get("WORLD_SIZE", "1")) > 1 and int(os.environ.get("LOCAL_RANK", "0")) != 0
 
@@ -534,7 +542,7 @@ class UnifiedTask:
                 split_override=None if eval_split is None else _to_plain_value(eval_split),
                 dataset_root_override=None if eval_dataset_root in (None, "", "null") else _to_plain_value(eval_dataset_root),
             ),
-            batch_size=int(self.cfg.data.asr.batch_size),
+            batch_size=int(self.cfg.data.asr.get("eval_batch_size", self.cfg.data.asr.batch_size)),
             shuffle=False,
             num_workers=int(self.cfg.data.asr.num_workers),
             collate_fn=_ASRMetadataCollator(self.tokenizer),
@@ -544,7 +552,7 @@ class UnifiedTask:
         eval_split = self.cfg.data.tts.get("eval_split")
         return DataLoader(
             self.build_tts_dataset(split_override=None if eval_split is None else _to_plain_value(eval_split)),
-            batch_size=int(self.cfg.data.tts.batch_size),
+            batch_size=int(self.cfg.data.tts.get("eval_batch_size", self.cfg.data.tts.batch_size)),
             shuffle=False,
             num_workers=int(self.cfg.data.tts.num_workers),
             collate_fn=_TTSMetadataCollator(self.tokenizer),
@@ -1130,6 +1138,12 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
     asr_loader = task.build_asr_eval_dataloader() if evaluate_asr else None
     tts_loader = task.build_tts_eval_dataloader() if evaluate_tts else None
     max_eval_batches = int(cfg.experiment.get("eval_batches", 1))
+    eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
+    if eval_progress_every_n_batches < 0:
+        raise ValueError(
+            f"experiment.eval_progress_every_n_batches must be non-negative, received {eval_progress_every_n_batches}"
+        )
+    eval_summary_path = cfg.experiment.get("eval_summary_path")
     artifact_root = cfg.experiment.get("artifact_root")
     artifact_limit = int(cfg.experiment.get("tts_artifact_examples", 4))
     asr_loss_total = 0.0
@@ -1158,9 +1172,51 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         if artifact_root not in (None, "", "null")
         else checkpoint_path.parent / f"{checkpoint_path.stem}_artifacts"
     )
+    checkpoint_step = float(checkpoint.get("completed_steps", 0))
+    from time import perf_counter
+    started_at = perf_counter()
+    summary_stage_timings: dict[str, float] = {}
+
+    def _persist_running_eval_summary(stage_name: str, stage_event: str = "progress", **extra: float | str) -> None:
+        running_summary: dict[str, float | str] = {
+            "status": "running",
+            "checkpoint_path": str(checkpoint_path),
+            "checkpoint_step": checkpoint_step,
+            "asr_eval_batches": float(asr_batches),
+            "tts_eval_batches": float(tts_batches),
+            "tts_generated_examples": float(len(tts_trimmed_mels)),
+            "tts_artifact_root": str(resolved_artifact_root),
+            "unified_eval_substage": stage_name,
+            "unified_eval_substage_event": stage_event,
+            "unified_eval_elapsed_sec": round(perf_counter() - started_at, 6),
+            "unified_eval_stage_timings_json": json.dumps(summary_stage_timings, sort_keys=True),
+        }
+        running_summary.update(extra)
+        _persist_eval_summary(eval_summary_path, running_summary)
+
+    def _build_summary_progress_callback(summary_prefix: str):
+        def _callback(stage_name: str, payload: dict[str, float | str]) -> None:
+            stage_key = f"{summary_prefix}.{stage_name}"
+            stage_event = str(payload.get("event", "progress"))
+            if "stage_elapsed_sec" in payload:
+                summary_stage_timings[stage_key] = float(payload["stage_elapsed_sec"])
+            summary_payload = {
+                f"unified_eval_{key}": value
+                for key, value in payload.items()
+                if key != "event"
+            }
+            _persist_running_eval_summary(stage_key, stage_event=stage_event, **summary_payload)
+            if eval_progress_every_n_batches > 0:
+                elapsed_suffix = ""
+                if "stage_elapsed_sec" in payload:
+                    elapsed_suffix = f" stage_elapsed_sec={float(payload['stage_elapsed_sec']):.3f}"
+                print(f"[unified_eval] stage={stage_key} event={stage_event}{elapsed_suffix}", flush=True)
+
+        return _callback
 
     with torch.no_grad():
         if evaluate_asr and asr_loader is not None:
+            _persist_running_eval_summary("collect_asr_batches", stage_event="start")
             if use_native_asr_route_eval:
                 for collated in _limit_batches(asr_loader, max_eval_batches):
                     batch = _move_asr_batch(collated.batch, device)
@@ -1176,6 +1232,12 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                         beam_hypotheses.extend([str(item).strip() for item in beam_output["hypotheses"]])
                     asr_loss_total += float(output["loss"].item())
                     asr_batches += 1
+                    _persist_running_eval_summary("collect_asr_batches")
+                    if eval_progress_every_n_batches > 0 and asr_batches % eval_progress_every_n_batches == 0:
+                        print(
+                            f"[unified_eval] asr_batches={asr_batches} checkpoint={checkpoint_path.name}",
+                            flush=True,
+                        )
             else:
                 for collated in _limit_batches(asr_loader, max_eval_batches):
                     batch = _move_asr_batch(collated.batch, device)
@@ -1200,8 +1262,15 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                             ctc_beam_decode(task.tokenizer, output["logits"], output["logit_lens"], beam_size=beam_size)
                         )
                     asr_batches += 1
+                    _persist_running_eval_summary("collect_asr_batches")
+                    if eval_progress_every_n_batches > 0 and asr_batches % eval_progress_every_n_batches == 0:
+                        print(
+                            f"[unified_eval] asr_batches={asr_batches} checkpoint={checkpoint_path.name}",
+                            flush=True,
+                        )
 
         if evaluate_tts and tts_loader is not None:
+            _persist_running_eval_summary("collect_tts_batches", stage_event="start")
             for collated in _limit_batches(tts_loader, max_eval_batches):
                 metadata: TTSBatchMetadata = collated.metadata
                 moved_batch = _move_tts_batch(collated.batch, device)
@@ -1225,6 +1294,12 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
                 tts_predicted_lens.append(generated_lens)
                 tts_reference_lens.append(moved_batch.mel_lens.detach().cpu())
                 tts_batches += 1
+                _persist_running_eval_summary("collect_tts_batches")
+                if eval_progress_every_n_batches > 0 and tts_batches % eval_progress_every_n_batches == 0:
+                    print(
+                        f"[unified_eval] tts_batches={tts_batches} generated_examples={len(tts_trimmed_mels)} checkpoint={checkpoint_path.name}",
+                        flush=True,
+                    )
 
     summary: dict[str, object] = {
         "status": "completed",
@@ -1359,6 +1434,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
             device=device,
+            progress_callback=_build_summary_progress_callback("teacher_forced"),
         )
         generated_tts_summary = summarize_generated_tts_outputs(
             predicted_mels=expensive_trimmed_mels,
@@ -1374,6 +1450,7 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
             device=device,
+            progress_callback=_build_summary_progress_callback("free_running"),
         )
         summary.update(
             {
@@ -1406,6 +1483,9 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         summary.update(generated_tts_summary)
 
     summary.update(canonical_metadata)
+    summary["unified_eval_elapsed_sec"] = round(perf_counter() - started_at, 6)
+    summary["unified_eval_stage_timings_json"] = json.dumps(summary_stage_timings, sort_keys=True)
+    _persist_eval_summary(eval_summary_path, {key: value for key, value in summary.items() if isinstance(value, (float, str))})
     return summary
 
 

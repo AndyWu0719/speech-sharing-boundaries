@@ -477,3 +477,55 @@ def test_unified_eval_dry_run_short_circuits_before_checkpoint_load(monkeypatch,
 
     assert summary["status"] == "dry_run"
     assert summary["checkpoint_path"] == str(cfg.experiment.checkpoint_path)
+
+
+def test_unified_eval_uses_eval_specific_batch_sizes(tmp_path: Path) -> None:
+    cfg, _ = _build_unified_checkpoint_cfg(
+        tmp_path,
+        "+data.asr.eval_batch_size=7",
+        "+data.tts.eval_batch_size=5",
+    )
+    task = UnifiedTask(cfg)
+
+    assert task.build_asr_eval_dataloader().batch_size == 7
+    assert task.build_tts_eval_dataloader().batch_size == 5
+
+
+def test_unified_eval_passes_progress_callback_and_writes_summary_file(monkeypatch, tmp_path: Path) -> None:
+    eval_summary_path = tmp_path / "running_eval_summary.json"
+    cfg, _ = _build_unified_checkpoint_cfg(
+        tmp_path,
+        "+experiment.eval_modalities=tts",
+        f"+experiment.eval_summary_path={eval_summary_path}",
+        "+experiment.eval_progress_every_n_batches=1",
+        "+experiment.tts_save_artifacts=false",
+    )
+    observed_callbacks: list[bool] = []
+
+    def _fake_summarize_generated_tts_outputs(*, progress_callback=None, **kwargs):
+        observed_callbacks.append(progress_callback is not None)
+        if progress_callback is not None:
+            progress_callback("asr_intelligibility", {"event": "start"})
+            progress_callback("asr_intelligibility", {"event": "done", "stage_elapsed_sec": 0.25})
+        return {
+            "tts_asr_backend": "debug_constant_blank_asr",
+            "tts_asr_wer": 0.0,
+            "tts_asr_cer": 0.0,
+            "tts_mel_ssim": 1.0,
+            "tts_waveform_pesq": 4.5,
+            "tts_stoi": 1.0,
+            "tts_estoi": 1.0,
+            "tts_mcd": 0.0,
+        }
+
+    monkeypatch.setattr("src.tasks.unified_task.save_tts_artifacts", lambda **kwargs: 0)
+    monkeypatch.setattr(
+        "src.tasks.unified_task.summarize_generated_tts_outputs",
+        _fake_summarize_generated_tts_outputs,
+    )
+
+    summary = run_unified_evaluation(cfg)
+
+    assert observed_callbacks == [True, True]
+    assert eval_summary_path.exists()
+    assert summary["status"] == "completed"

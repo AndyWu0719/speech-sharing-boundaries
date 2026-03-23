@@ -520,6 +520,8 @@ def test_unified_speecht5_u3_full_share_clean100k_surface_uses_pure_clean_traini
     assert cfg.data.tts.secondary_eval_split == "eval-heldout"
     assert cfg.data.tts.reference_mode == "same_speaker_audio"
     assert cfg.data.tts.mel_cache_dir == "/data0/determined/users/andywu/workplace/artifacts/mel_cache/speecht5_tts/LibriTTS_R"
+    assert cfg.data.asr.eval_batch_size == 16
+    assert cfg.data.tts.eval_batch_size == 8
     assert cfg.model.speaker_embedding_backend == "wavlm_base_plus_sv"
     assert cfg.trainer.max_steps == 100000
     assert cfg.trainer.log_every_n_steps == 10
@@ -548,6 +550,8 @@ def test_unified_speecht5_u3_full_share_clean100k_sweep_eval_surface_is_fast_and
     assert cfg.experiment.tts_metric_examples == 0
     assert cfg.experiment.asr_decode_examples == 0
     assert cfg.experiment.compute_asr_beam_metrics is True
+    assert cfg.experiment.eval_progress_every_n_batches == 25
+    assert cfg.experiment.eval_summary_path in (None, "null")
 
 
 def test_unified_speecht5_u_full_leaves_compose_with_explicit_official_base_fallback_contract() -> None:
