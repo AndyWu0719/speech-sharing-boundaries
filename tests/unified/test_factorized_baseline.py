@@ -102,6 +102,8 @@ def test_factorized_baseline_build_exposes_split_decoder_modules() -> None:
     assert hasattr(model, "shared_decoder_prefix")
     assert hasattr(model, "asr_private_decoder_suffix")
     assert hasattr(model, "tts_private_decoder_suffix")
+    assert model.asr_factorized_decoder.layerdrop == 0.0
+    assert model.tts_factorized_decoder.layerdrop == 0.0
     assert model.metadata.row_name == "factorized_baseline"
     assert model.metadata.sharing_regime == "factorized_baseline"
     assert model.asr_model.speecht5.decoder.wrapped_decoder is not model.tts_model.speecht5.decoder.wrapped_decoder

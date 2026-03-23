@@ -77,7 +77,10 @@ class FactorizedSpeechT5Decoder(nn.Module):
     ) -> None:
         super().__init__()
         self.config = config
-        self.layerdrop = float(getattr(config, "decoder_layerdrop", 0.0))
+        # DDP requires every rank to touch the same parameter set on each step.
+        # Leaving stochastic decoder layerdrop enabled here can desynchronize the
+        # used-layer pattern across ranks and break manual gradient reduction.
+        self.layerdrop = 0.0
         self.gradient_checkpointing = False
         object.__setattr__(self, "_shared_layers_ref", shared_layers)
         object.__setattr__(self, "_private_layers_ref", private_layers)
