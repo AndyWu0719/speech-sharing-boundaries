@@ -46,6 +46,7 @@ from src.evaluation.tts_metrics import (
     trim_generated_mels,
 )
 from src.models.registry import model_names_are_compatible
+from src.models.unified.factorized_baseline import FactorizedBaselineModel
 from src.models.unified.full_shared_baseline import FullSharedBaselineModel
 from src.probes.features import speaker_leakage_gap, summarize_latent_statistics
 from src.probes.train_probe import evaluate_nearest_centroid_probe, fit_nearest_centroid_probe
@@ -157,6 +158,14 @@ def _resolve_full_shared_baseline_route_freeze_modules(cfg: DictConfig) -> tuple
             "shared_wrapped_encoder",
             "tts_model.speecht5.encoder.prenet",
         )
+    return trainable_modules, future_unfreeze_modules
+
+
+def _resolve_factorized_baseline_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
+    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
+    if not model_names_are_compatible(str(cfg.model.get("name")), "factorized_baseline"):
+        return trainable_modules, future_unfreeze_modules
     return trainable_modules, future_unfreeze_modules
 
 
@@ -462,9 +471,47 @@ class UnifiedTask:
                 tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
             )
+        if model_names_are_compatible(model_name, "factorized_baseline"):
+            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
+                raise ValueError(
+                    "Factorized baseline requires matching ASR/TTS sample rates, received "
+                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
+                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
+                )
+            cache_dir = self.cfg.model.get("cache_dir")
+            official_base_converted_dir = self.cfg.model.get("official_base_converted_dir")
+            trainable_modules, future_unfreeze_modules = _resolve_factorized_baseline_route_freeze_modules(self.cfg)
+            return FactorizedBaselineModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=(
+                    None
+                    if official_base_converted_dir in (None, "", "null")
+                    else str(official_base_converted_dir)
+                ),
+                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=trainable_modules,
+                future_unfreeze_modules=future_unfreeze_modules,
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+            )
         raise KeyError(
             "Unsupported unified model: "
-            f"{model_name}. Active unified surface only supports 'full_shared_baseline'."
+            f"{model_name}. Active unified surface only supports "
+            "{'full_shared_baseline', 'factorized_baseline'}."
         )
 
     def _masked_l1(self, prediction: torch.Tensor, target: torch.Tensor, mel_lens: torch.Tensor) -> torch.Tensor:

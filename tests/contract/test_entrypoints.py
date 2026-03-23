@@ -54,6 +54,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
             ["status: dry_run", "task: full_shared_baseline"],
         ),
         (
+            "src.train",
+            [
+                "task=factorized_baseline",
+                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+                "model=factorized_baseline",
+                "trainer=phasea_unified_speecht5_faithful_100k",
+                "experiment=phasea_factorized_baseline_clean100k",
+                "trainer.max_steps=0",
+                "logging.mode=disabled",
+                "runtime=single_gpu",
+            ],
+            ["status: dry_run", "task: factorized_baseline"],
+        ),
+        (
             "src.evaluate",
             [
                 "task=full_shared_baseline",
@@ -70,6 +84,22 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
             ["status: dry_run", "task: full_shared_baseline"],
         ),
         (
+            "src.evaluate",
+            [
+                "task=factorized_baseline",
+                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+                "model=factorized_baseline",
+                "trainer=phasea_unified_speecht5_faithful_100k",
+                "experiment=phasea_factorized_baseline_clean100k_eval",
+                "trainer.max_steps=0",
+                "experiment.dry_run=true",
+                "logging.mode=disabled",
+                "runtime=single_gpu",
+                "experiment.checkpoint_path=/tmp/dummy_factorized_eval.pt",
+            ],
+            ["status: dry_run", "task: factorized_baseline"],
+        ),
+        (
             "src.probe",
             [
                 "task=full_shared_baseline",
@@ -81,6 +111,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
                 "runtime=single_gpu",
             ],
             ["stage: probe", "task: full_shared_baseline"],
+        ),
+        (
+            "src.probe",
+            [
+                "task=factorized_baseline",
+                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+                "model=factorized_baseline",
+                "trainer=phasea_unified_speecht5_faithful_100k",
+                "experiment=phasea_factorized_baseline_clean100k_eval",
+                "logging.mode=disabled",
+                "runtime=single_gpu",
+            ],
+            ["stage: probe", "task: factorized_baseline"],
         ),
     ],
 )

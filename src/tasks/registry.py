@@ -18,6 +18,12 @@ TASK_SPECS = {
         "Faithful SpeechT5-style full-share unified row with official-base-initialized shared backbone and alignable route modules.",
         "full_shared_baseline",
     ),
+    "factorized_baseline": TaskSpec(
+        "factorized_baseline",
+        "train",
+        "Matched factorized unified row that preserves the active full-shared stack while changing only the decoder sharing boundary.",
+        "factorized_baseline",
+    ),
 }
 
 

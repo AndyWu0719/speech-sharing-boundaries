@@ -19,6 +19,7 @@ ACTIVE_TASKS = [
     "asr_only",
     "tts_only",
     "full_shared_baseline",
+    "factorized_baseline",
 ]
 
 ACTIVE_MODELS = [
@@ -26,6 +27,7 @@ ACTIVE_MODELS = [
     "tts_speecht5_external_control",
     "tts_speecht5_warmstart_a1",
     "full_shared_baseline",
+    "factorized_baseline",
 ]
 
 
@@ -78,6 +80,14 @@ def test_current_runner_contracts_resolve_expected_task_classes() -> None:
             "model=full_shared_baseline",
             "trainer=phasea_unified_speecht5_faithful_100k",
             "experiment=phasea_full_shared_baseline_clean100k",
+            UnifiedTask,
+        ),
+        (
+            "task=factorized_baseline",
+            "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+            "model=factorized_baseline",
+            "trainer=phasea_unified_speecht5_faithful_100k",
+            "experiment=phasea_factorized_baseline_clean100k",
             UnifiedTask,
         ),
     ]
@@ -178,6 +188,32 @@ def test_unified_clean100k_surface_uses_pure_clean_training_and_devclean_eval() 
     assert cfg.experiment.tts_eval_profile == "full"
 
 
+def test_factorized_clean100k_surface_uses_pure_clean_training_and_devclean_eval() -> None:
+    cfg = compose_config(
+        "task=factorized_baseline",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        "model=factorized_baseline",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        "experiment=phasea_factorized_baseline_clean100k_eval",
+    )
+
+    assert cfg.task.name == "factorized_baseline"
+    assert cfg.data.dataset_name == "unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment"
+    assert list(cfg.data.asr.split) == ["train-clean-100", "train-clean-360"]
+    assert cfg.data.asr.eval_split == "dev-clean"
+    assert list(cfg.data.tts.split) == ["train-clean-100", "train-clean-360"]
+    assert cfg.data.tts.eval_split == "dev-clean"
+    assert cfg.data.tts.secondary_eval_split == "eval-heldout"
+    assert cfg.data.tts.reference_mode == "same_speaker_audio"
+    assert cfg.data.tts.index_cache_dir.endswith("/artifacts/dataset_indexes/libritts")
+    assert cfg.data.tts.mel_cache_dir.endswith("/artifacts/mel_cache/speecht5_tts/LibriTTS_R")
+    assert cfg.data.tts.speaker_embedding_cache_dir.endswith(
+        "/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R"
+    )
+    assert cfg.experiment.readout_steps == []
+    assert cfg.experiment.tts_eval_profile == "full"
+
+
 def test_current_train_and_unified_eval_entrypoints_support_dry_run(tmp_path: Path) -> None:
     asr_train_summary = run_train_entrypoint(
         compose_config(
@@ -240,3 +276,35 @@ def test_current_train_and_unified_eval_entrypoints_support_dry_run(tmp_path: Pa
     )
     assert "status: dry_run" in unified_eval_summary
     assert "task: full_shared_baseline" in unified_eval_summary
+
+    factorized_train_summary = run_train_entrypoint(
+        compose_config(
+            "task=factorized_baseline",
+            "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+            "model=factorized_baseline",
+            "trainer=phasea_unified_speecht5_faithful_100k",
+            "experiment=phasea_factorized_baseline_clean100k",
+            "runtime=single_gpu",
+            "logging.mode=disabled",
+            "trainer.max_steps=0",
+        )
+    )
+    assert "status: dry_run" in factorized_train_summary
+    assert "task: factorized_baseline" in factorized_train_summary
+
+    factorized_eval_summary = run_evaluate_entrypoint(
+        compose_config(
+            "task=factorized_baseline",
+            "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+            "model=factorized_baseline",
+            "trainer=phasea_unified_speecht5_faithful_100k",
+            "experiment=phasea_factorized_baseline_clean100k_eval",
+            "runtime=single_gpu",
+            "logging.mode=disabled",
+            "trainer.max_steps=0",
+            "experiment.dry_run=true",
+            f"experiment.checkpoint_path={tmp_path / 'dummy_factorized_eval.pt'}",
+        )
+    )
+    assert "status: dry_run" in factorized_eval_summary
+    assert "task: factorized_baseline" in factorized_eval_summary

@@ -32,6 +32,11 @@ MODEL_SPECS = {
         "unified",
         "Faithful SpeechT5-style full-share unified baseline with official-base initialization for all alignable shared and task-private modules.",
     ),
+    "factorized_baseline": ModelSpec(
+        "factorized_baseline",
+        "unified",
+        "Matched factorized unified baseline that preserves the active full-shared stack while changing only the decoder sharing boundary.",
+    ),
 }
 
 
