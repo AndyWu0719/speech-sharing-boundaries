@@ -95,41 +95,6 @@ def test_factorized_eval_dry_run_surface_exists(tmp_path: Path) -> None:
     assert summary["checkpoint_path"].endswith("dummy_factorized.pt")
 
 
-def test_factorized_matched_asr_only_control_surfaces_compose_and_dry_run(tmp_path: Path) -> None:
-    train_cfg = _compose_factorized_train_cfg(
-        "experiment=phasea_factorized_baseline_clean100k_asr_only",
-    )
-    eval_cfg = _compose_factorized_eval_cfg(
-        "experiment=phasea_factorized_baseline_clean100k_asr_only_eval",
-        f"experiment.checkpoint_path={tmp_path / 'factorized_asr_only.pt'}",
-    )
-
-    assert train_cfg.experiment.name == "phasea_factorized_baseline_clean100k_asr_only"
-    assert train_cfg.experiment.training_modalities == "asr"
-    assert train_cfg.experiment.eval_modalities == "asr"
-    assert eval_cfg.experiment.name == "phasea_factorized_baseline_clean100k_asr_only_eval"
-    assert eval_cfg.experiment.eval_modalities == "asr"
-
-    train_summary = run_train_entrypoint(
-        _compose_factorized_train_cfg(
-            "experiment=phasea_factorized_baseline_clean100k_asr_only",
-            "trainer.max_steps=0",
-        )
-    )
-    assert "status: dry_run" in train_summary
-    assert "task: factorized_baseline" in train_summary
-
-    eval_summary = run_unified_evaluation(
-        _compose_factorized_eval_cfg(
-            "experiment=phasea_factorized_baseline_clean100k_asr_only_eval",
-            "experiment.dry_run=true",
-            f"experiment.checkpoint_path={tmp_path / 'factorized_asr_only_eval.pt'}",
-        )
-    )
-    assert eval_summary["status"] == "dry_run"
-    assert eval_summary["checkpoint_path"].endswith("factorized_asr_only_eval.pt")
-
-
 def test_factorized_matched_tts_only_control_surfaces_compose_and_dry_run(tmp_path: Path) -> None:
     train_cfg = _compose_factorized_train_cfg(
         "experiment=phasea_factorized_baseline_clean100k_tts_only",

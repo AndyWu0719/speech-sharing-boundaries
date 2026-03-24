@@ -15,6 +15,16 @@ MODEL_SPECS = {
         "asr_only",
         "A1 warm-start SpeechT5 ASR anchor with official processor semantics and freeze-first fine-tuning.",
     ),
+    "full_shared_asr_control": ModelSpec(
+        "full_shared_asr_control",
+        "asr_only",
+        "Matched ASR-only control that reuses the full-shared family ASR route under the dedicated ASR task.",
+    ),
+    "factorized_asr_control": ModelSpec(
+        "factorized_asr_control",
+        "asr_only",
+        "Matched ASR-only control that reuses the factorized family ASR route under the dedicated ASR task.",
+    ),
     "tts_speecht5_external_control": ModelSpec(
         "tts_speecht5_external_control",
         "tts_only",

@@ -3,7 +3,7 @@ from itertools import cycle
 from pathlib import Path
 
 import torch
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
 
@@ -16,6 +16,7 @@ from src.evaluation.asr_metrics import (
     save_decode_samples,
 )
 from src.models.baselines.asr_speecht5_warmstart_a1 import ASRSpeechT5WarmstartA1Model
+from src.models.baselines.asr_family_controls import FactorizedASRControlModel, FullSharedASRControlModel
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -61,6 +62,13 @@ class ASRTask:
         self.cfg = cfg
         self.tokenizer = GraphemeTokenizer()
 
+    def _resolve_split(self, split: object) -> str | list[str]:
+        if isinstance(split, ListConfig):
+            return [str(item) for item in split]
+        if isinstance(split, (list, tuple)):
+            return [str(item) for item in split]
+        return str(split)
+
     def build_dataset(
         self,
         split_override: str | None = None,
@@ -72,7 +80,7 @@ class ASRTask:
         split = self.cfg.data.get("split") if split_override is None else split_override
         return LibriSpeechDataset(
             root=Path(dataset_root),
-            split=str(split),
+            split=self._resolve_split(split),
             sample_rate_hz=int(self.cfg.data.sample_rate_hz),
             index_cache_dir=self.cfg.data.get("index_cache_dir"),
         )
@@ -91,10 +99,10 @@ class ASRTask:
         eval_dataset_root = self.cfg.data.get("eval_dataset_root")
         return DataLoader(
             self.build_dataset(
-                split_override=None if eval_split is None else str(eval_split),
+                split_override=None if eval_split is None else self._resolve_split(eval_split),
                 dataset_root_override=None if eval_dataset_root in (None, "", "null") else str(eval_dataset_root),
             ),
-            batch_size=int(self.cfg.data.batch_size),
+            batch_size=int(self.cfg.data.get("eval_batch_size", self.cfg.data.batch_size)),
             shuffle=False,
             num_workers=int(self.cfg.data.num_workers),
             collate_fn=lambda items: collate_asr_with_metadata(items, self.tokenizer),
@@ -115,9 +123,63 @@ class ASRTask:
                 cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
                 max_generation_length=int(self.cfg.model.max_generation_length),
             )
+        if model_name == "full_shared_asr_control":
+            cache_dir = self.cfg.model.get("cache_dir")
+            return FullSharedASRControlModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=str(self.cfg.model.official_base_converted_dir),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
+                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                freeze_unused_tts_modules=bool(self.cfg.model.get("freeze_unused_tts_modules", True)),
+            )
+        if model_name == "factorized_asr_control":
+            cache_dir = self.cfg.model.get("cache_dir")
+            return FactorizedASRControlModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=str(self.cfg.model.official_base_converted_dir),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
+                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
+                freeze_unused_tts_modules=bool(self.cfg.model.get("freeze_unused_tts_modules", True)),
+            )
         raise ValueError(
             "Unsupported ASR model: "
-            f"{model_name}. Active ASR surface only supports 'asr_speecht5_warmstart_a1'."
+            f"{model_name}. Active ASR surface only supports "
+            "{'asr_speecht5_warmstart_a1', 'full_shared_asr_control', 'factorized_asr_control'}."
         )
 
     def _checkpoint_payload(
@@ -284,6 +346,8 @@ def run_asr_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     checkpoint_path = resolve_asr_checkpoint_path(cfg)
     if checkpoint_path is None:
         raise ValueError("ASR evaluation requires experiment.checkpoint_path")
+    if bool(cfg.experiment.get("dry_run", False)):
+        return {"status": "dry_run", "checkpoint_path": str(checkpoint_path)}
 
     device = _resolve_device()
     task, model, checkpoint = load_asr_checkpoint(cfg, device=device)

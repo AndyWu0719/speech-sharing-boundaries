@@ -1,0 +1,6 @@
+defaults:
+  - full_shared_baseline
+  - _self_
+
+name: full_shared_asr_control
+freeze_unused_tts_modules: true

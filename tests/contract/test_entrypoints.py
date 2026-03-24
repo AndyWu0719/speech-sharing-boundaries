@@ -70,16 +70,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         (
             "src.train",
             [
-                "task=full_shared_baseline",
-                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
-                "model=full_shared_baseline",
-                "trainer=phasea_unified_speecht5_faithful_100k",
+                "task=asr_only",
+                "data=librispeech_phasea_trainclean460_devclean",
+                "model=full_shared_asr_control",
+                "trainer=phasea_asr_matched_control_100k",
                 "experiment=phasea_full_shared_baseline_clean100k_asr_only",
                 "trainer.max_steps=0",
                 "logging.mode=disabled",
                 "runtime=single_gpu",
             ],
-            ["status: dry_run", "task: full_shared_baseline"],
+            ["status: dry_run", "task: asr_only"],
         ),
         (
             "src.train",
@@ -98,16 +98,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         (
             "src.train",
             [
-                "task=factorized_baseline",
-                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
-                "model=factorized_baseline",
-                "trainer=phasea_unified_speecht5_faithful_100k",
+                "task=asr_only",
+                "data=librispeech_phasea_trainclean460_devclean",
+                "model=factorized_asr_control",
+                "trainer=phasea_asr_matched_control_100k",
                 "experiment=phasea_factorized_baseline_clean100k_asr_only",
                 "trainer.max_steps=0",
                 "logging.mode=disabled",
                 "runtime=single_gpu",
             ],
-            ["status: dry_run", "task: factorized_baseline"],
+            ["status: dry_run", "task: asr_only"],
         ),
         (
             "src.train",
@@ -158,10 +158,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         (
             "src.evaluate",
             [
-                "task=full_shared_baseline",
-                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
-                "model=full_shared_baseline",
-                "trainer=phasea_unified_speecht5_faithful_100k",
+                "task=asr_only",
+                "data=librispeech_phasea_trainclean460_devclean",
+                "model=full_shared_asr_control",
+                "trainer=phasea_asr_matched_control_100k",
                 "experiment=phasea_full_shared_baseline_clean100k_asr_only_eval",
                 "trainer.max_steps=0",
                 "experiment.dry_run=true",
@@ -169,7 +169,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
                 "runtime=single_gpu",
                 "experiment.checkpoint_path=/tmp/dummy_full_shared_asr_control.pt",
             ],
-            ["status: dry_run", "task: full_shared_baseline"],
+            ["status: dry_run", "task: asr_only"],
         ),
         (
             "src.evaluate",
@@ -190,10 +190,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         (
             "src.evaluate",
             [
-                "task=factorized_baseline",
-                "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
-                "model=factorized_baseline",
-                "trainer=phasea_unified_speecht5_faithful_100k",
+                "task=asr_only",
+                "data=librispeech_phasea_trainclean460_devclean",
+                "model=factorized_asr_control",
+                "trainer=phasea_asr_matched_control_100k",
                 "experiment=phasea_factorized_baseline_clean100k_asr_only_eval",
                 "trainer.max_steps=0",
                 "experiment.dry_run=true",
@@ -201,7 +201,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
                 "runtime=single_gpu",
                 "experiment.checkpoint_path=/tmp/dummy_factorized_asr_control.pt",
             ],
-            ["status: dry_run", "task: factorized_baseline"],
+            ["status: dry_run", "task: asr_only"],
         ),
         (
             "src.evaluate",

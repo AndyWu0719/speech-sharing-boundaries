@@ -1,0 +1,6 @@
+defaults:
+  - factorized_baseline
+  - _self_
+
+name: factorized_asr_control
+freeze_unused_tts_modules: true

@@ -24,6 +24,8 @@ ACTIVE_TASKS = [
 
 ACTIVE_MODELS = [
     "asr_speecht5_warmstart_a1",
+    "full_shared_asr_control",
+    "factorized_asr_control",
     "tts_speecht5_external_control",
     "tts_speecht5_warmstart_a1",
     "full_shared_baseline",
@@ -64,6 +66,22 @@ def test_current_runner_contracts_resolve_expected_task_classes() -> None:
             "model=asr_speecht5_warmstart_a1",
             "trainer=phasea_asr_warmstart",
             "experiment=phasea_asr_warmstart_a1",
+            ASRTask,
+        ),
+        (
+            "task=asr_only",
+            "data=librispeech_phasea_trainclean460_devclean",
+            "model=full_shared_asr_control",
+            "trainer=phasea_asr_matched_control_100k",
+            "experiment=phasea_full_shared_baseline_clean100k_asr_only",
+            ASRTask,
+        ),
+        (
+            "task=asr_only",
+            "data=librispeech_phasea_trainclean460_devclean",
+            "model=factorized_asr_control",
+            "trainer=phasea_asr_matched_control_100k",
+            "experiment=phasea_factorized_baseline_clean100k_asr_only",
             ASRTask,
         ),
         (
@@ -215,15 +233,65 @@ def test_factorized_clean100k_surface_uses_pure_clean_training_and_devclean_eval
 
 
 @pytest.mark.parametrize(
+    ("model_name", "experiment_name"),
+    [
+        ("full_shared_asr_control", "phasea_full_shared_baseline_clean100k_asr_only"),
+        ("factorized_asr_control", "phasea_factorized_baseline_clean100k_asr_only"),
+    ],
+)
+def test_matched_asr_only_control_train_surfaces_compose(
+    model_name: str,
+    experiment_name: str,
+) -> None:
+    cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_trainclean460_devclean",
+        f"model={model_name}",
+        "trainer=phasea_asr_matched_control_100k",
+        f"experiment={experiment_name}",
+    )
+
+    assert cfg.task.name == "asr_only"
+    assert cfg.model.name == model_name
+    assert cfg.data.dataset_name == "librispeech_phasea_trainclean460_devclean"
+    assert list(cfg.data.split) == ["train-clean-100", "train-clean-360"]
+    assert cfg.data.eval_split == "dev-clean"
+    assert cfg.experiment.asr_decode_examples == 16
+
+
+@pytest.mark.parametrize(
+    ("model_name", "experiment_name"),
+    [
+        ("full_shared_asr_control", "phasea_full_shared_baseline_clean100k_asr_only_eval"),
+        ("factorized_asr_control", "phasea_factorized_baseline_clean100k_asr_only_eval"),
+    ],
+)
+def test_matched_asr_only_control_eval_surfaces_compose(
+    model_name: str,
+    experiment_name: str,
+) -> None:
+    cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_trainclean460_devclean",
+        f"model={model_name}",
+        "trainer=phasea_asr_matched_control_100k",
+        f"experiment={experiment_name}",
+    )
+
+    assert cfg.task.name == "asr_only"
+    assert cfg.model.name == model_name
+    assert cfg.data.eval_split == "dev-clean"
+    assert cfg.experiment.asr_beam_size == 8
+
+
+@pytest.mark.parametrize(
     ("task_name", "model_name", "experiment_name", "training_modalities", "eval_modalities"),
     [
-        ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_asr_only", "asr", "asr"),
         ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_tts_only", "tts", "tts"),
-        ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_asr_only", "asr", "asr"),
         ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_tts_only", "tts", "tts"),
     ],
 )
-def test_matched_single_task_control_train_surfaces_compose(
+def test_matched_tts_only_control_train_surfaces_compose(
     task_name: str,
     model_name: str,
     experiment_name: str,
@@ -247,13 +315,11 @@ def test_matched_single_task_control_train_surfaces_compose(
 @pytest.mark.parametrize(
     ("task_name", "model_name", "experiment_name", "eval_modalities"),
     [
-        ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_asr_only_eval", "asr"),
         ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_tts_only_eval", "tts"),
-        ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_asr_only_eval", "asr"),
         ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_tts_only_eval", "tts"),
     ],
 )
-def test_matched_single_task_control_eval_surfaces_compose(
+def test_matched_tts_only_control_eval_surfaces_compose(
     task_name: str,
     model_name: str,
     experiment_name: str,
@@ -267,7 +333,7 @@ def test_matched_single_task_control_eval_surfaces_compose(
         f"experiment={experiment_name}",
     )
 
-    assert cfg.experiment.training_modalities in {"asr", "tts"}
+    assert cfg.experiment.training_modalities in {"tts"}
     assert cfg.experiment.eval_modalities == eval_modalities
     assert cfg.data.asr.eval_split == "dev-clean"
     assert cfg.data.tts.eval_split == "dev-clean"
