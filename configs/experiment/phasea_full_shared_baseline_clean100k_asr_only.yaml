@@ -1,0 +1,7 @@
+defaults:
+  - phasea_full_shared_baseline_clean100k
+  - _self_
+
+name: phasea_full_shared_baseline_clean100k_asr_only
+training_modalities: asr
+eval_modalities: asr

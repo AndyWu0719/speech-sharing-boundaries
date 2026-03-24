@@ -214,6 +214,65 @@ def test_factorized_clean100k_surface_uses_pure_clean_training_and_devclean_eval
     assert cfg.experiment.tts_eval_profile == "full"
 
 
+@pytest.mark.parametrize(
+    ("task_name", "model_name", "experiment_name", "training_modalities", "eval_modalities"),
+    [
+        ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_asr_only", "asr", "asr"),
+        ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_tts_only", "tts", "tts"),
+        ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_asr_only", "asr", "asr"),
+        ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_tts_only", "tts", "tts"),
+    ],
+)
+def test_matched_single_task_control_train_surfaces_compose(
+    task_name: str,
+    model_name: str,
+    experiment_name: str,
+    training_modalities: str,
+    eval_modalities: str,
+) -> None:
+    cfg = compose_config(
+        f"task={task_name}",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        f"model={model_name}",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        f"experiment={experiment_name}",
+    )
+
+    assert cfg.experiment.training_modalities == training_modalities
+    assert cfg.experiment.eval_modalities == eval_modalities
+    assert list(cfg.data.asr.split) == ["train-clean-100", "train-clean-360"]
+    assert list(cfg.data.tts.split) == ["train-clean-100", "train-clean-360"]
+
+
+@pytest.mark.parametrize(
+    ("task_name", "model_name", "experiment_name", "eval_modalities"),
+    [
+        ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_asr_only_eval", "asr"),
+        ("full_shared_baseline", "full_shared_baseline", "phasea_full_shared_baseline_clean100k_tts_only_eval", "tts"),
+        ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_asr_only_eval", "asr"),
+        ("factorized_baseline", "factorized_baseline", "phasea_factorized_baseline_clean100k_tts_only_eval", "tts"),
+    ],
+)
+def test_matched_single_task_control_eval_surfaces_compose(
+    task_name: str,
+    model_name: str,
+    experiment_name: str,
+    eval_modalities: str,
+) -> None:
+    cfg = compose_config(
+        f"task={task_name}",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        f"model={model_name}",
+        "trainer=phasea_unified_speecht5_faithful_100k",
+        f"experiment={experiment_name}",
+    )
+
+    assert cfg.experiment.training_modalities in {"asr", "tts"}
+    assert cfg.experiment.eval_modalities == eval_modalities
+    assert cfg.data.asr.eval_split == "dev-clean"
+    assert cfg.data.tts.eval_split == "dev-clean"
+
+
 def test_current_train_and_unified_eval_entrypoints_support_dry_run(tmp_path: Path) -> None:
     asr_train_summary = run_train_entrypoint(
         compose_config(

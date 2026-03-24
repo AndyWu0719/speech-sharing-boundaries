@@ -462,6 +462,76 @@ def test_full_shared_baseline_current_surface_composes_and_dry_runs(tmp_path: Pa
     assert f"checkpoint_path: {tmp_path / 'dummy.pt'}" in eval_summary
 
 
+def test_full_shared_baseline_matched_asr_only_control_surfaces_compose_and_dry_run(tmp_path: Path) -> None:
+    train_cfg = _compose_u3_train_cfg(
+        "experiment=phasea_full_shared_baseline_clean100k_asr_only",
+    )
+    eval_cfg = _compose_u3_eval_cfg(
+        "experiment=phasea_full_shared_baseline_clean100k_asr_only_eval",
+        f"experiment.checkpoint_path={tmp_path / 'full_shared_asr_only.pt'}",
+    )
+
+    assert train_cfg.experiment.name == "phasea_full_shared_baseline_clean100k_asr_only"
+    assert train_cfg.experiment.training_modalities == "asr"
+    assert train_cfg.experiment.eval_modalities == "asr"
+    assert eval_cfg.experiment.name == "phasea_full_shared_baseline_clean100k_asr_only_eval"
+    assert eval_cfg.experiment.eval_modalities == "asr"
+
+    train_summary = run_train_entrypoint(
+        _compose_u3_train_cfg(
+            "experiment=phasea_full_shared_baseline_clean100k_asr_only",
+            "trainer.max_steps=0",
+        )
+    )
+    assert "status: dry_run" in train_summary
+    assert "task: full_shared_baseline" in train_summary
+
+    eval_summary = run_evaluate_entrypoint(
+        _compose_u3_eval_cfg(
+            "experiment=phasea_full_shared_baseline_clean100k_asr_only_eval",
+            "experiment.dry_run=true",
+            f"experiment.checkpoint_path={tmp_path / 'full_shared_asr_only_eval.pt'}",
+        )
+    )
+    assert "status: dry_run" in eval_summary
+    assert "task: full_shared_baseline" in eval_summary
+
+
+def test_full_shared_baseline_matched_tts_only_control_surfaces_compose_and_dry_run(tmp_path: Path) -> None:
+    train_cfg = _compose_u3_train_cfg(
+        "experiment=phasea_full_shared_baseline_clean100k_tts_only",
+    )
+    eval_cfg = _compose_u3_eval_cfg(
+        "experiment=phasea_full_shared_baseline_clean100k_tts_only_eval",
+        f"experiment.checkpoint_path={tmp_path / 'full_shared_tts_only.pt'}",
+    )
+
+    assert train_cfg.experiment.name == "phasea_full_shared_baseline_clean100k_tts_only"
+    assert train_cfg.experiment.training_modalities == "tts"
+    assert train_cfg.experiment.eval_modalities == "tts"
+    assert eval_cfg.experiment.name == "phasea_full_shared_baseline_clean100k_tts_only_eval"
+    assert eval_cfg.experiment.eval_modalities == "tts"
+
+    train_summary = run_train_entrypoint(
+        _compose_u3_train_cfg(
+            "experiment=phasea_full_shared_baseline_clean100k_tts_only",
+            "trainer.max_steps=0",
+        )
+    )
+    assert "status: dry_run" in train_summary
+    assert "task: full_shared_baseline" in train_summary
+
+    eval_summary = run_evaluate_entrypoint(
+        _compose_u3_eval_cfg(
+            "experiment=phasea_full_shared_baseline_clean100k_tts_only_eval",
+            "experiment.dry_run=true",
+            f"experiment.checkpoint_path={tmp_path / 'full_shared_tts_only_eval.pt'}",
+        )
+    )
+    assert "status: dry_run" in eval_summary
+    assert "task: full_shared_baseline" in eval_summary
+
+
 def test_full_shared_baseline_clean100k_writes_readout_and_final_checkpoints(
     monkeypatch: pytest.MonkeyPatch,
     patch_fake_u3_speecht5: None,
