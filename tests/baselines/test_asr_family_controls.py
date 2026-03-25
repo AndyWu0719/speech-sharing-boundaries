@@ -8,7 +8,9 @@ import torch
 from torch import nn
 import torchaudio
 
+from src.data.batch_types import ASRBatch
 from src.models.baselines import asr_family_controls as control_module
+from src.tasks import asr_task as asr_task_module
 from src.tasks.asr_task import ASRTask, run_asr_evaluation
 from src.models.unified.canonical_utils import build_model_metadata
 
@@ -200,3 +202,56 @@ def test_full_shared_asr_control_one_step_train_and_eval_smoke(monkeypatch, tmp_
     assert eval_summary["asr_eval_batches"] == 1.0
     assert eval_summary["asr_greedy_non_empty_rate"] == 1.0
     assert Path(eval_summary["asr_decode_sample_path"]).exists()
+
+
+class _TinyTrainOnlyModel(nn.Module):
+    uses_native_train_loss = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.tensor(1.0))
+
+    def forward(self, *, audio: torch.Tensor, audio_lens: torch.Tensor, texts: list[str] | None) -> dict[str, torch.Tensor]:
+        del audio, audio_lens, texts
+        return {"loss": self.weight.square().mean()}
+
+
+def _tiny_asr_batch() -> ASRBatch:
+    return ASRBatch(
+        audio=torch.ones(1, 8),
+        audio_lens=torch.tensor([8], dtype=torch.long),
+        text_tokens=torch.ones(1, 4, dtype=torch.long),
+        text_lens=torch.tensor([4], dtype=torch.long),
+        texts=["HELLO WORLD"],
+    )
+
+
+def test_asr_task_rebuilds_train_dataloader_between_epochs(monkeypatch) -> None:
+    cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_trainclean460_devclean",
+        "model=full_shared_asr_control",
+        "trainer=phasea_asr_matched_control_100k",
+        "experiment=phasea_full_shared_baseline_clean100k_asr_only",
+        "trainer.log_every_n_steps=1000",
+    )
+
+    task = ASRTask(cfg)
+    dataloader_build_count = 0
+
+    def fake_build_model():
+        return _TinyTrainOnlyModel()
+
+    def fake_build_dataloader():
+        nonlocal dataloader_build_count
+        dataloader_build_count += 1
+        return [_tiny_asr_batch(), _tiny_asr_batch()]
+
+    monkeypatch.setattr(asr_task_module, "_resolve_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(task, "build_model", fake_build_model)
+    monkeypatch.setattr(task, "build_dataloader", fake_build_dataloader)
+
+    train_summary = task.run_train(max_steps=5)
+
+    assert train_summary["completed_steps"] == 5.0
+    assert dataloader_build_count >= 3

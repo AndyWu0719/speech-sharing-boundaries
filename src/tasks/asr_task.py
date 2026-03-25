@@ -1,5 +1,4 @@
 import json
-from itertools import cycle
 from pathlib import Path
 
 import torch
@@ -261,6 +260,10 @@ class ASRTask:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         return int(checkpoint.get("completed_steps", 0))
 
+    def _iter_train_batches(self):
+        while True:
+            yield from self.build_dataloader()
+
     def run_train(self, max_steps: int) -> dict[str, float | str]:
         device = _resolve_device()
         model = self.build_model().to(device)
@@ -282,7 +285,7 @@ class ASRTask:
         train_loss_source = "native_model_loss"
         completed_steps = resumed_steps
         readout_paths: list[Path] = []
-        for step_index, batch in zip(range(max_steps), cycle(self.build_dataloader()), strict=False):
+        for step_index, batch in zip(range(max_steps), self._iter_train_batches(), strict=False):
             completed_steps = resumed_steps + step_index + 1
             batch = _move_asr_batch(batch, device)
             optimizer.zero_grad()
