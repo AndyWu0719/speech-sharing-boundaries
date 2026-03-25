@@ -251,6 +251,29 @@ def test_factorized_clean100k_surface_uses_pure_clean_training_and_devclean_eval
 
 
 @pytest.mark.parametrize(
+    ("experiment_name", "model_name"),
+    [
+        ("phasea_full_shared_tts_family_baseline_clean100k_eval", "full_shared_tts_family_baseline"),
+        ("phasea_factorized_tts_family_baseline_clean100k_eval", "factorized_tts_family_baseline"),
+    ],
+)
+def test_tts_family_gate_eval_surfaces_default_to_fast_profile(
+    experiment_name: str,
+    model_name: str,
+) -> None:
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_trainclean460_devclean",
+        f"model={model_name}",
+        "trainer=phasea_tts_family_baseline_100k",
+        f"experiment={experiment_name}",
+    )
+
+    assert cfg.experiment.tts_eval_profile == "fast"
+    assert cfg.experiment.tts_waveform_backend == "speecht5_hifigan"
+
+
+@pytest.mark.parametrize(
     ("model_name", "experiment_name"),
     [
         ("full_shared_asr_family_baseline", "phasea_full_shared_asr_family_baseline_clean100k"),

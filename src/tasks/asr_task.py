@@ -22,6 +22,14 @@ from src.models.baselines.asr_family_baselines import (
 from src.utils.train_progress import TrainProgressReporter
 
 
+def _persist_eval_summary(summary_path: object, summary: dict[str, float | str]) -> None:
+    if summary_path in (None, "", "null"):
+        return
+    path = Path(str(summary_path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
+
+
 def resolve_asr_checkpoint_path(cfg: DictConfig) -> Path | None:
     checkpoint_path = cfg.experiment.get("checkpoint_path")
     if checkpoint_path in (None, "", "null"):
@@ -366,11 +374,28 @@ def run_asr_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     beam_size = int(cfg.experiment.get("asr_beam_size", 4))
     decode_limit = int(cfg.experiment.get("asr_decode_examples", 8))
     artifact_root = _resolve_artifact_root(cfg, checkpoint_path)
+    eval_summary_path = cfg.experiment.get("eval_summary_path")
+    eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
     utterance_ids: list[str] = []
     references: list[str] = []
     greedy_hypotheses: list[str] = []
     beam_hypotheses: list[str] = []
 
+    def _persist_running_summary(stage_event: str = "progress") -> None:
+        _persist_eval_summary(
+            eval_summary_path,
+            {
+                "status": "running",
+                "checkpoint_path": str(checkpoint_path),
+                "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
+                "asr_backend": "speecht5_seq2seq",
+                "asr_eval_batches": float(asr_batches),
+                "asr_eval_stage": "collect_batches",
+                "asr_eval_stage_event": stage_event,
+            },
+        )
+
+    _persist_running_summary(stage_event="start")
     with torch.no_grad():
         for collated in _limit_batches(task.build_eval_dataloader(), max_batches=int(cfg.experiment.get("eval_batches", 1))):
             assert isinstance(collated, ASRCollatorOutput)
@@ -386,6 +411,12 @@ def run_asr_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             beam_hypotheses.extend([str(item).strip() for item in beam_output["hypotheses"]])
             asr_loss_total += float(output["loss"].item())
             asr_batches += 1
+            _persist_running_summary()
+            if eval_progress_every_n_batches > 0 and asr_batches % eval_progress_every_n_batches == 0:
+                print(
+                    f"[asr_eval] completed_batches={asr_batches} artifact_root={artifact_root}",
+                    flush=True,
+                )
 
     greedy_non_empty_rate = (
         0.0 if not greedy_hypotheses else sum(1 for text in greedy_hypotheses if text != "") / len(greedy_hypotheses)
@@ -405,7 +436,7 @@ def run_asr_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         beam_hypotheses=beam_hypotheses,
         limit=decode_limit,
     )
-    return {
+    summary = {
         "status": "completed",
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_step": float(checkpoint.get("completed_steps", 0)),
@@ -423,3 +454,5 @@ def run_asr_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         "asr_decode_sample_count": float(decode_sample_count),
         "asr_decode_sample_path": str(artifact_root / "decode_samples.json"),
     }
+    _persist_eval_summary(eval_summary_path, summary)
+    return summary

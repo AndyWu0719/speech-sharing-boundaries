@@ -3,3 +3,7 @@ defaults:
   - _self_
 
 name: phasea_full_shared_tts_family_baseline_clean100k_eval
+tts_eval_profile: fast
+tts_waveform_backend: speecht5_hifigan
+eval_progress_every_n_batches: 4
+eval_summary_path: null

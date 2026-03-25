@@ -7,8 +7,10 @@ from hydra import compose, initialize_config_dir
 import torch
 from torch import nn
 
+from src.data.batch_types import ASRBatch
+from src.data.collators import ASRBatchMetadata, ASRCollatorOutput
 from src.evaluate import run as run_evaluate_entrypoint
-from src.tasks.asr_task import ASRTask
+from src.tasks.asr_task import ASRTask, run_asr_evaluation
 from src.tasks.tts_task import TTSTask
 
 
@@ -216,3 +218,72 @@ def test_tts_task_preserves_list_splits_for_family_baselines(monkeypatch) -> Non
     TTSTask(cfg).build_dataset()
 
     assert captured["split"] == ["train-clean-100", "train-clean-360"]
+
+
+def test_asr_family_eval_writes_summary_when_eval_summary_path_is_configured(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    import src.tasks.asr_task as asr_task_module
+
+    class _FakeEvalModel(nn.Module):
+        uses_generate_transcription = True
+
+        def eval(self):
+            return self
+
+        def forward(self, *args, **kwargs):
+            del args, kwargs
+            return {"loss": torch.tensor(0.25)}
+
+        def generate(self, *args, **kwargs):
+            num_beams = kwargs["num_beams"]
+            hypothesis = "HELLO" if num_beams == 1 else "HELLO"
+            return {"hypotheses": [hypothesis]}
+
+    cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_trainclean460_devclean",
+        "model=full_shared_asr_family_baseline",
+        "trainer=phasea_asr_family_baseline_100k",
+        "experiment=phasea_full_shared_asr_family_baseline_clean100k_eval",
+        f"experiment.checkpoint_path={tmp_path / 'asr_eval.pt'}",
+        f"+experiment.eval_summary_path={tmp_path / 'summary.json'}",
+        "+experiment.eval_progress_every_n_batches=1",
+        "experiment.eval_batches=1",
+        f"experiment.artifact_root={tmp_path / 'artifacts'}",
+    )
+
+    collated = ASRCollatorOutput(
+        batch=ASRBatch(
+            audio=torch.zeros(1, 8),
+            audio_lens=torch.tensor([8], dtype=torch.long),
+            text_tokens=torch.tensor([[1, 2, 3]], dtype=torch.long),
+            text_lens=torch.tensor([3], dtype=torch.long),
+            texts=["HELLO"],
+        ),
+        metadata=ASRBatchMetadata(
+            speaker_id=torch.tensor([0], dtype=torch.long),
+            utterance_id=["utt0"],
+        ),
+    )
+
+    fake_task = SimpleNamespace(build_eval_dataloader=lambda: [collated])
+
+    monkeypatch.setattr(
+        asr_task_module,
+        "load_asr_checkpoint",
+        lambda cfg, device=None: (fake_task, _FakeEvalModel(), {"completed_steps": 10}),
+    )
+
+    summary = run_asr_evaluation(cfg)
+
+    summary_path = tmp_path / "summary.json"
+    assert summary["status"] == "completed"
+    assert summary_path.exists()
+    persisted = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert persisted["status"] == "completed"
+    assert persisted["asr_wer"] == 0.0
