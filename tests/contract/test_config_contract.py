@@ -256,6 +256,8 @@ def test_matched_asr_only_control_train_surfaces_compose(
     assert cfg.data.dataset_name == "librispeech_phasea_trainclean460_devclean"
     assert list(cfg.data.split) == ["train-clean-100", "train-clean-360"]
     assert cfg.data.eval_split == "dev-clean"
+    # ASR quick gates run on this host without dataloader workers to avoid mmap/shm failures.
+    assert cfg.data.num_workers == 0
     assert cfg.experiment.asr_decode_examples == 16
 
 

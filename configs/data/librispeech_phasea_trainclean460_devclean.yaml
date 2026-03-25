@@ -8,7 +8,7 @@ eval_split: dev-clean
 sample_rate_hz: 16000
 batch_size: 4
 eval_batch_size: 16
-num_workers: 4
+num_workers: 0
 index_cache_dir: /data0/determined/users/andywu/workplace/artifacts/dataset_indexes/librispeech
 n_fft: 400
 hop_length: 160
