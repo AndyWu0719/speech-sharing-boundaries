@@ -192,3 +192,27 @@ def test_tts_family_baseline_eval_dry_run_does_not_require_checkpoint_file() -> 
     )
     summary = run_evaluate_entrypoint(cfg)
     assert "status: dry_run" in summary
+
+
+def test_tts_task_preserves_list_splits_for_family_baselines(monkeypatch) -> None:
+    import src.tasks.tts_task as tts_task_module
+
+    captured: dict[str, object] = {}
+
+    class _CaptureDataset:
+        def __init__(self, *args, **kwargs) -> None:
+            del args
+            captured["split"] = kwargs["split"]
+
+    monkeypatch.setattr(tts_task_module, "LibriTTSDataset", _CaptureDataset)
+
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_trainclean460_devclean",
+        "model=full_shared_tts_family_baseline",
+        "trainer=phasea_tts_family_baseline_100k",
+        "experiment=phasea_full_shared_tts_family_baseline_clean100k",
+    )
+    TTSTask(cfg).build_dataset()
+
+    assert captured["split"] == ["train-clean-100", "train-clean-360"]

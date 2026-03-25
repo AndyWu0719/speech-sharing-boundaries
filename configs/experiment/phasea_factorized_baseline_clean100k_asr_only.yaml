@@ -1,5 +1,0 @@
-defaults:
-  - phasea_full_shared_baseline_clean100k_asr_only
-  - _self_
-
-name: phasea_factorized_baseline_clean100k_asr_only

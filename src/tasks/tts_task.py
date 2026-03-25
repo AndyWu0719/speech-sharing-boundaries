@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf
 from torch import nn
 
 from src.data.collators import TTSCollator, TTSCollatorOutput, collate_tts_with_metadata
@@ -103,6 +103,13 @@ class TTSTask:
         self.tokenizer = GraphemeTokenizer()
         self._dataset_cache: dict[tuple[str, str, str | None], LibriTTSDataset] = {}
 
+    def _resolve_split(self, split: object) -> str | list[str]:
+        if isinstance(split, ListConfig):
+            return [str(item) for item in split]
+        if isinstance(split, (list, tuple)):
+            return [str(item) for item in split]
+        return str(split)
+
     def _resolve_speecht5_dataset_contract(self) -> tuple[str, bool, str | None]:
         processor_name_or_path = self.cfg.data.get("speecht5_processor_name_or_path")
         if processor_name_or_path in (None, "", "null"):
@@ -141,9 +148,13 @@ class TTSTask:
         exclude_manifest = None
         if split_override is None and holdout_manifest not in (None, "", "null"):
             exclude_manifest = str(holdout_manifest)
-        split_value = str(split)
+        split_value = self._resolve_split(split)
         dataset_root_value = str(dataset_root)
-        cache_key = (split_value, dataset_root_value, exclude_manifest)
+        cache_key = (
+            json.dumps(split_value) if isinstance(split_value, list) else split_value,
+            dataset_root_value,
+            exclude_manifest,
+        )
         if bool(self.cfg.data.get("reuse_dataset_instance_across_epochs", False)) and cache_key in self._dataset_cache:
             return self._dataset_cache[cache_key]
         speecht5_processor_name_or_path, speecht5_local_files_only, speecht5_cache_dir = (
