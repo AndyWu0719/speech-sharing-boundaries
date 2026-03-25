@@ -1,0 +1,5 @@
+defaults:
+  - factorized_baseline
+  - _self_
+
+name: factorized_tts_family_baseline

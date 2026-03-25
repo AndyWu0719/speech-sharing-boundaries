@@ -15,15 +15,15 @@ MODEL_SPECS = {
         "asr_only",
         "A1 warm-start SpeechT5 ASR anchor with official processor semantics and freeze-first fine-tuning.",
     ),
-    "full_shared_asr_control": ModelSpec(
-        "full_shared_asr_control",
+    "full_shared_asr_family_baseline": ModelSpec(
+        "full_shared_asr_family_baseline",
         "asr_only",
-        "Matched ASR-only control that reuses the full-shared family ASR route under the dedicated ASR task.",
+        "Dedicated ASR family anchor that preserves the full-shared unified variant's active ASR route without instantiating the TTS branch.",
     ),
-    "factorized_asr_control": ModelSpec(
-        "factorized_asr_control",
+    "factorized_asr_family_baseline": ModelSpec(
+        "factorized_asr_family_baseline",
         "asr_only",
-        "Matched ASR-only control that reuses the factorized family ASR route under the dedicated ASR task.",
+        "Dedicated ASR family anchor that preserves the factorized unified variant's active ASR route without instantiating the TTS branch.",
     ),
     "tts_speecht5_external_control": ModelSpec(
         "tts_speecht5_external_control",
@@ -36,6 +36,16 @@ MODEL_SPECS = {
         "tts_only",
         "A1 warm-start SpeechT5 TTS anchor with official processor semantics and freeze-first fine-tuning.",
         supports_checkpointless_evaluate=True,
+    ),
+    "full_shared_tts_family_baseline": ModelSpec(
+        "full_shared_tts_family_baseline",
+        "tts_only",
+        "Dedicated TTS family anchor that preserves the full-shared unified variant's active TTS route without instantiating the ASR branch.",
+    ),
+    "factorized_tts_family_baseline": ModelSpec(
+        "factorized_tts_family_baseline",
+        "tts_only",
+        "Dedicated TTS family anchor that preserves the factorized unified variant's active TTS route without instantiating the ASR branch.",
     ),
     "full_shared_baseline": ModelSpec(
         "full_shared_baseline",

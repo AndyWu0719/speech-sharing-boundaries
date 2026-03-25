@@ -15,7 +15,10 @@ from src.evaluation.asr_metrics import (
     save_decode_samples,
 )
 from src.models.baselines.asr_speecht5_warmstart_a1 import ASRSpeechT5WarmstartA1Model
-from src.models.baselines.asr_family_controls import FactorizedASRControlModel, FullSharedASRControlModel
+from src.models.baselines.asr_family_baselines import (
+    FactorizedASRFamilyBaselineModel,
+    FullSharedASRFamilyBaselineModel,
+)
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -122,9 +125,9 @@ class ASRTask:
                 cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
                 max_generation_length=int(self.cfg.model.max_generation_length),
             )
-        if model_name == "full_shared_asr_control":
+        if model_name == "full_shared_asr_family_baseline":
             cache_dir = self.cfg.model.get("cache_dir")
-            return FullSharedASRControlModel(
+            return FullSharedASRFamilyBaselineModel(
                 asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
                 asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
                 tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
@@ -146,11 +149,10 @@ class ASRTask:
                 tts_minlenratio=float(self.cfg.model.tts_minlenratio),
                 tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
-                freeze_unused_tts_modules=bool(self.cfg.model.get("freeze_unused_tts_modules", True)),
             )
-        if model_name == "factorized_asr_control":
+        if model_name == "factorized_asr_family_baseline":
             cache_dir = self.cfg.model.get("cache_dir")
-            return FactorizedASRControlModel(
+            return FactorizedASRFamilyBaselineModel(
                 asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
                 asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
                 tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
@@ -173,12 +175,11 @@ class ASRTask:
                 tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
                 decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
-                freeze_unused_tts_modules=bool(self.cfg.model.get("freeze_unused_tts_modules", True)),
             )
         raise ValueError(
             "Unsupported ASR model: "
             f"{model_name}. Active ASR surface only supports "
-            "{'asr_speecht5_warmstart_a1', 'full_shared_asr_control', 'factorized_asr_control'}."
+            "{'asr_speecht5_warmstart_a1', 'full_shared_asr_family_baseline', 'factorized_asr_family_baseline'}."
         )
 
     def _checkpoint_payload(

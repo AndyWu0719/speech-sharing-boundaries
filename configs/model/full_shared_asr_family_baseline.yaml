@@ -1,0 +1,5 @@
+defaults:
+  - full_shared_baseline
+  - _self_
+
+name: full_shared_asr_family_baseline

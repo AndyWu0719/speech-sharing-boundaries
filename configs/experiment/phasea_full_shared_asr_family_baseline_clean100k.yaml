@@ -1,0 +1,10 @@
+name: phasea_full_shared_asr_family_baseline_clean100k
+dry_run: false
+checkpoint_path: null
+artifact_root: null
+resume_from_checkpoint: false
+readout_steps: [10000, 20000, 30000, 40000, 50000, 60000, 70000, 80000, 90000, 100000]
+eval_batches: 0
+probe_batches: 0
+asr_beam_size: 8
+asr_decode_examples: 16
