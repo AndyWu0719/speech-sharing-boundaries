@@ -186,9 +186,20 @@ class TTSTask:
             self._dataset_cache[cache_key] = dataset
         return dataset
 
-    def _build_dataloader_kwargs(self, *, shuffle: bool, collate_fn, generator: torch.Generator | None = None) -> dict[str, object]:
-        batch_size = int(self.cfg.data.batch_size)
-        num_workers = int(self.cfg.data.num_workers)
+    def _build_dataloader_kwargs(
+        self,
+        *,
+        shuffle: bool,
+        collate_fn,
+        generator: torch.Generator | None = None,
+        batch_size_override: int | None = None,
+        num_workers_override: int | None = None,
+        pin_memory_override: bool | None = None,
+        persistent_workers_override: bool | None = None,
+        prefetch_factor_override: int | None = None,
+    ) -> dict[str, object]:
+        batch_size = int(self.cfg.data.batch_size if batch_size_override is None else batch_size_override)
+        num_workers = int(self.cfg.data.num_workers if num_workers_override is None else num_workers_override)
         if batch_size <= 0:
             raise ValueError(f"TTS data.batch_size must be positive, received {batch_size}")
         if num_workers < 0:
@@ -201,12 +212,16 @@ class TTSTask:
         }
         if generator is not None:
             kwargs["generator"] = generator
-        if "pin_memory" in self.cfg.data:
+        if pin_memory_override is not None:
+            kwargs["pin_memory"] = bool(pin_memory_override)
+        elif "pin_memory" in self.cfg.data:
             kwargs["pin_memory"] = bool(self.cfg.data.get("pin_memory", False))
         if num_workers > 0:
-            if "persistent_workers" in self.cfg.data:
+            if persistent_workers_override is not None:
+                kwargs["persistent_workers"] = bool(persistent_workers_override)
+            elif "persistent_workers" in self.cfg.data:
                 kwargs["persistent_workers"] = bool(self.cfg.data.get("persistent_workers", False))
-            prefetch_factor = self.cfg.data.get("prefetch_factor")
+            prefetch_factor = self.cfg.data.get("prefetch_factor") if prefetch_factor_override is None else prefetch_factor_override
             if prefetch_factor not in (None, "", "null"):
                 resolved_prefetch_factor = int(prefetch_factor)
                 if resolved_prefetch_factor <= 0:
@@ -231,6 +246,16 @@ class TTSTask:
     def build_eval_dataloader(self) -> DataLoader:
         eval_split = self.cfg.data.get("eval_split")
         eval_dataset_root = self.cfg.data.get("eval_dataset_root")
+        eval_batch_size = int(self.cfg.data.get("eval_batch_size", self.cfg.data.batch_size))
+        eval_num_workers = int(self.cfg.data.get("eval_num_workers", self.cfg.data.num_workers))
+        eval_pin_memory_cfg = self.cfg.data.get("eval_pin_memory")
+        eval_persistent_workers_cfg = self.cfg.data.get("eval_persistent_workers")
+        eval_prefetch_factor_cfg = self.cfg.data.get("eval_prefetch_factor")
+        eval_pin_memory = None if eval_pin_memory_cfg in (None, "", "null") else bool(eval_pin_memory_cfg)
+        eval_persistent_workers = (
+            None if eval_persistent_workers_cfg in (None, "", "null") else bool(eval_persistent_workers_cfg)
+        )
+        eval_prefetch_factor = None if eval_prefetch_factor_cfg in (None, "", "null") else int(eval_prefetch_factor_cfg)
         return DataLoader(
             self.build_dataset(
                 split_override=None if eval_split is None else str(eval_split),
@@ -239,6 +264,11 @@ class TTSTask:
             **self._build_dataloader_kwargs(
                 shuffle=False,
                 collate_fn=lambda items: collate_tts_with_metadata(items, self.tokenizer),
+                batch_size_override=eval_batch_size,
+                num_workers_override=eval_num_workers,
+                pin_memory_override=eval_pin_memory,
+                persistent_workers_override=eval_persistent_workers,
+                prefetch_factor_override=eval_prefetch_factor,
             ),
         )
 
@@ -694,6 +724,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     eval_profile = _resolve_tts_eval_profile(cfg)
     eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
     eval_summary_path = cfg.experiment.get("eval_summary_path")
+    _, speecht5_local_files_only, speecht5_cache_dir = task._resolve_speecht5_dataset_contract()
     if eval_progress_every_n_batches < 0:
         raise ValueError(
             f"experiment.eval_progress_every_n_batches must be non-negative, received {eval_progress_every_n_batches}"
@@ -781,6 +812,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         waveform_backend_name=waveform_backend_name,
         limit=artifact_limit,
         device=device,
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
     _persist_running_eval_summary("saving_artifacts", stage_event="done", tts_artifact_count=float(artifact_count))
 
@@ -798,6 +831,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
         prepared_reference_waveforms_for_metrics = prepare_reference_waveforms_for_objective_metrics(
             reference_waveforms=reference_waveforms,
@@ -839,6 +874,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         device=device,
         asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
         progress_callback=_build_summary_progress_callback("teacher_forced"),
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
     generated_summary = summarize_generated_tts_outputs(
         predicted_mels=all_trimmed_mels,
@@ -858,6 +895,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         device=device,
         asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
         progress_callback=_build_summary_progress_callback("free_running"),
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
 
     summary: dict[str, float | str] = {

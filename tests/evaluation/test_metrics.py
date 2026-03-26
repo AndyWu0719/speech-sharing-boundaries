@@ -1,9 +1,13 @@
+import math
+import sys
+from types import SimpleNamespace
+
 import pytest
 import torch
-import math
 
 from src.evaluation.asr_metrics import compute_cer, compute_wer
 from src.evaluation.tts_metrics import (
+    _load_speecht5_hifigan_vocoder,
     compute_mel_l1,
     compute_mel_ssim,
     compute_waveform_objective_metrics,
@@ -145,7 +149,7 @@ def test_render_mels_to_waveforms_supports_speecht5_hifigan_backend(monkeypatch)
 
     monkeypatch.setattr(
         "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
-        lambda: FakeVocoder(),
+        lambda **kwargs: FakeVocoder(),
         raising=False,
     )
 
@@ -177,7 +181,7 @@ def test_render_mels_to_waveforms_moves_speecht5_hifigan_vocoder_to_requested_de
 
     monkeypatch.setattr(
         "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
-        lambda: FakeVocoder(),
+        lambda **kwargs: FakeVocoder(),
         raising=False,
     )
 
@@ -195,6 +199,34 @@ def test_render_mels_to_waveforms_moves_speecht5_hifigan_vocoder_to_requested_de
 
     assert len(waveforms) == 1
     assert seen_devices == [torch.device("cpu")]
+
+
+def test_load_speecht5_hifigan_vocoder_honors_local_files_only_and_cache_dir(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    class FakeVocoder:
+        def eval(self):
+            return self
+
+    class FakeSpeechT5HifiGan:
+        @classmethod
+        def from_pretrained(cls, repo_id: str, *, local_files_only: bool = False, cache_dir=None):
+            seen["repo_id"] = repo_id
+            seen["local_files_only"] = local_files_only
+            seen["cache_dir"] = cache_dir
+            return FakeVocoder()
+
+    _load_speecht5_hifigan_vocoder.cache_clear()
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(SpeechT5HifiGan=FakeSpeechT5HifiGan))
+
+    vocoder = _load_speecht5_hifigan_vocoder(local_files_only=True, cache_dir="/tmp/hf-cache")
+
+    assert isinstance(vocoder, FakeVocoder)
+    assert seen == {
+        "repo_id": "microsoft/speecht5_hifigan",
+        "local_files_only": True,
+        "cache_dir": "/tmp/hf-cache",
+    }
 
 
 def test_transcribe_waveforms_with_asr_backend_batches_and_uses_requested_device(monkeypatch) -> None:
@@ -264,8 +296,21 @@ def test_summarize_generated_tts_outputs_fast_profile_skips_waveform_objective_m
         mel_backend_name,
         waveform_backend_name,
         device=None,
+        speecht5_local_files_only=True,
+        speecht5_cache_dir=None,
     ):
-        del sample_rate_hz, n_fft, hop_length, win_length, n_mels, mel_backend_name, waveform_backend_name, device
+        del (
+            sample_rate_hz,
+            n_fft,
+            hop_length,
+            win_length,
+            n_mels,
+            mel_backend_name,
+            waveform_backend_name,
+            device,
+            speecht5_local_files_only,
+            speecht5_cache_dir,
+        )
         render_calls.append(len(trimmed_mels))
         return [torch.ones(1, 512) for _ in trimmed_mels]
 

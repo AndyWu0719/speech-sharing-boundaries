@@ -11,8 +11,10 @@ sample_rate_hz: 16000
 batch_size: 4
 eval_batch_size: 8
 num_workers: 4
+eval_num_workers: 0
 pin_memory: true
 persistent_workers: true
+eval_persistent_workers: false
 prefetch_factor: 4
 n_fft: 1024
 hop_length: 256

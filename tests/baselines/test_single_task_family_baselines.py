@@ -220,6 +220,39 @@ def test_tts_task_preserves_list_splits_for_family_baselines(monkeypatch) -> Non
     assert captured["split"] == ["train-clean-100", "train-clean-360"]
 
 
+def test_tts_task_eval_dataloader_uses_eval_batch_size_and_eval_num_workers(monkeypatch) -> None:
+    import src.tasks.tts_task as tts_task_module
+
+    captured: dict[str, object] = {}
+
+    class _CaptureDataset:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+    class _CaptureDataLoader:
+        def __init__(self, dataset, **kwargs) -> None:
+            captured["dataset"] = dataset
+            captured.update(kwargs)
+
+    monkeypatch.setattr(tts_task_module, "LibriTTSDataset", _CaptureDataset)
+    monkeypatch.setattr(tts_task_module, "DataLoader", _CaptureDataLoader)
+
+    cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_trainclean460_devclean",
+        "model=full_shared_tts_family_baseline",
+        "trainer=phasea_tts_family_baseline_100k",
+        "experiment=phasea_full_shared_tts_family_baseline_clean100k_eval",
+        "data.eval_batch_size=3",
+        "data.eval_num_workers=0",
+    )
+    TTSTask(cfg).build_eval_dataloader()
+
+    assert captured["batch_size"] == 3
+    assert captured["num_workers"] == 0
+    assert captured["shuffle"] is False
+
+
 def test_asr_family_eval_writes_summary_when_eval_summary_path_is_configured(
     monkeypatch,
     tmp_path: Path,

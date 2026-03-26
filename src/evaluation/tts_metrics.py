@@ -226,6 +226,8 @@ def log_mel_to_waveform(
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
     device: torch.device | None = None,
+    speecht5_local_files_only: bool = True,
+    speecht5_cache_dir: str | None = None,
 ) -> torch.Tensor:
     resolved_device = torch.device("cpu") if device is None else device
     if waveform_backend_name == HIFIGAN_TTS_WAVEFORM_BACKEND:
@@ -246,7 +248,13 @@ def log_mel_to_waveform(
             raise ValueError(
                 "Waveform backend 'speecht5_hifigan' requires mel backend 'speecht5_tts'"
             )
-        vocoder = _move_eval_module_to_device(_load_speecht5_hifigan_vocoder(), resolved_device)
+        vocoder = _move_eval_module_to_device(
+            _load_speecht5_hifigan_vocoder(
+                local_files_only=speecht5_local_files_only,
+                cache_dir=speecht5_cache_dir,
+            ),
+            resolved_device,
+        )
         waveform = vocoder(log_mel.unsqueeze(0).detach().to(resolved_device)).detach().cpu()
         if waveform.ndim == 1:
             waveform = waveform.unsqueeze(0)
@@ -297,6 +305,8 @@ def render_mels_to_waveforms(
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
     device: torch.device | None = None,
+    speecht5_local_files_only: bool = True,
+    speecht5_cache_dir: str | None = None,
 ) -> list[torch.Tensor]:
     return [
         log_mel_to_waveform(
@@ -309,6 +319,8 @@ def render_mels_to_waveforms(
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
         for mel in trimmed_mels
     ]
@@ -363,14 +375,22 @@ def _load_hifigan_v3_ljspeech_vocoder() -> torch.nn.Module:
 
 
 @lru_cache(maxsize=1)
-def _load_speecht5_hifigan_vocoder() -> torch.nn.Module:
+def _load_speecht5_hifigan_vocoder(
+    *,
+    local_files_only: bool = True,
+    cache_dir: str | None = None,
+) -> torch.nn.Module:
     try:
         from transformers import SpeechT5HifiGan
     except ImportError as error:  # pragma: no cover - depends on transformers install
         raise RuntimeError(
             "TTS waveform backend 'speecht5_hifigan' requires transformers in conda env 'unified-asr-tts'."
         ) from error
-    return SpeechT5HifiGan.from_pretrained("microsoft/speecht5_hifigan").eval()
+    return SpeechT5HifiGan.from_pretrained(
+        "microsoft/speecht5_hifigan",
+        local_files_only=local_files_only,
+        cache_dir=cache_dir,
+    ).eval()
 
 
 def transcribe_waveforms_with_asr_backend(
@@ -667,6 +687,8 @@ def summarize_generated_tts_outputs(
     device: torch.device | None = None,
     asr_batch_size: int = 8,
     progress_callback=None,
+    speecht5_local_files_only: bool = True,
+    speecht5_cache_dir: str | None = None,
 ) -> dict[str, object]:
     if eval_profile not in (TTS_EVAL_PROFILE_FAST, TTS_EVAL_PROFILE_FULL):
         raise ValueError(f"Unsupported TTS eval profile: {eval_profile}")
@@ -692,6 +714,8 @@ def summarize_generated_tts_outputs(
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
         device=device,
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
     _emit_progress("render_predicted_waveforms", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
 
@@ -709,6 +733,8 @@ def summarize_generated_tts_outputs(
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
         _emit_progress("render_reference_waveforms", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
 
@@ -758,6 +784,8 @@ def save_tts_artifacts(
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
     device: torch.device | None = None,
+    speecht5_local_files_only: bool = True,
+    speecht5_cache_dir: str | None = None,
 ) -> int:
     artifact_root.mkdir(parents=True, exist_ok=True)
     manifest: list[dict[str, object]] = []
@@ -775,6 +803,8 @@ def save_tts_artifacts(
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
         torchaudio.save(str(base_name.with_suffix(".wav")), waveform, sample_rate_hz)
         torch.save({"log_mel": mel}, base_name.with_suffix(".pt"))
