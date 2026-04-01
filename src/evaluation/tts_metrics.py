@@ -1,8 +1,11 @@
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 import importlib
 import json
 import math
+import multiprocessing as mp
+import os
 from pathlib import Path
 from time import perf_counter
 
@@ -305,9 +308,58 @@ def render_mels_to_waveforms(
     mel_backend_name: str = DEFAULT_TTS_MEL_BACKEND,
     waveform_backend_name: str = DEFAULT_TTS_WAVEFORM_BACKEND,
     device: torch.device | None = None,
+    max_batch_size: int | None = None,
     speecht5_local_files_only: bool = True,
     speecht5_cache_dir: str | None = None,
 ) -> list[torch.Tensor]:
+    if not trimmed_mels:
+        return []
+
+    if waveform_backend_name in {HIFIGAN_TTS_WAVEFORM_BACKEND, SPEECHT5_TTS_WAVEFORM_BACKEND}:
+        resolved_device = torch.device("cpu") if device is None else device
+        if waveform_backend_name == HIFIGAN_TTS_WAVEFORM_BACKEND:
+            if mel_backend_name != HIFIGAN_TTS_MEL_BACKEND:
+                raise ValueError(
+                    "Waveform backend 'hifigan_v3_ljspeech' requires mel backend 'hifigan_v3_ljspeech'"
+                )
+            vocoder = _move_eval_module_to_device(_load_hifigan_v3_ljspeech_vocoder(), resolved_device)
+            batch_transform = lambda mel_batch: mel_batch.transpose(1, 2)
+        else:
+            if mel_backend_name != SPEECHT5_TTS_MEL_BACKEND:
+                raise ValueError(
+                    "Waveform backend 'speecht5_hifigan' requires mel backend 'speecht5_tts'"
+                )
+            vocoder = _move_eval_module_to_device(
+                _load_speecht5_hifigan_vocoder(
+                    local_files_only=speecht5_local_files_only,
+                    cache_dir=speecht5_cache_dir,
+                ),
+                resolved_device,
+            )
+            batch_transform = lambda mel_batch: mel_batch
+
+        rendered: list[torch.Tensor | None] = [None] * len(trimmed_mels)
+        grouped_indices: dict[int, list[tuple[int, torch.Tensor]]] = {}
+        for index, mel in enumerate(trimmed_mels):
+            grouped_indices.setdefault(int(mel.shape[0]), []).append((index, mel))
+
+        with torch.no_grad():
+            for group in grouped_indices.values():
+                resolved_batch_size = len(group) if max_batch_size in (None, "", "null") else max(1, int(max_batch_size))
+                for chunk_start in range(0, len(group), resolved_batch_size):
+                    chunk = group[chunk_start : chunk_start + resolved_batch_size]
+                    mel_batch = torch.stack([mel for _, mel in chunk], dim=0).detach().to(resolved_device)
+                    waveform_batch = vocoder(batch_transform(mel_batch)).detach().cpu()
+                    if waveform_batch.ndim == 1:
+                        waveform_batch = waveform_batch.unsqueeze(0)
+                    for batch_index, (original_index, _) in enumerate(chunk):
+                        sample_waveform = waveform_batch[batch_index]
+                        if sample_waveform.ndim == 1:
+                            sample_waveform = sample_waveform.unsqueeze(0)
+                        rendered[original_index] = sample_waveform
+
+        return [waveform for waveform in rendered if waveform is not None]
+
     return [
         log_mel_to_waveform(
             mel,
@@ -410,7 +462,7 @@ def transcribe_waveforms_with_asr_backend(
     model = _move_eval_module_to_device(model, resolved_device)
     prepared_waveforms: list[torch.Tensor] = []
     for waveform in waveforms:
-        mono = waveform.detach().cpu()
+        mono = waveform.detach()
         if mono.ndim == 2:
             mono = mono.mean(dim=0)
         if sample_rate_hz != backend_sample_rate_hz:
@@ -529,6 +581,24 @@ def _compute_mfcc_frames(
     return features
 
 
+def _compute_mcd_from_aligned_metric_waveforms(
+    predicted: torch.Tensor,
+    reference: torch.Tensor,
+    sample_rate_hz: int,
+) -> float:
+    predicted_frames = _compute_mfcc_frames(predicted, sample_rate_hz=sample_rate_hz)
+    reference_frames = _compute_mfcc_frames(reference, sample_rate_hz=sample_rate_hz)
+    if predicted_frames.numel() == 0 or reference_frames.numel() == 0:
+        return 0.0
+
+    predicted_np = predicted_frames.numpy()
+    reference_np = reference_frames.numpy()
+    deltas = predicted_np[:, None, :] - reference_np[None, :, :]
+    euclidean_cost = np.linalg.norm(deltas, axis=2)
+    average_distance = _dtw_average_distance(euclidean_cost)
+    return float((10.0 / np.log(10.0)) * np.sqrt(2.0) * average_distance)
+
+
 def _dtw_average_distance(cost_matrix: np.ndarray) -> float:
     time_steps, ref_steps = cost_matrix.shape
     total_cost = np.full((time_steps + 1, ref_steps + 1), np.inf, dtype=np.float64)
@@ -571,17 +641,11 @@ def compute_mcd(
             sample_rate_hz=sample_rate_hz,
             target_sample_rate_hz=target_sample_rate_hz,
         )
-    predicted_frames = _compute_mfcc_frames(predicted, sample_rate_hz=target_sample_rate_hz)
-    reference_frames = _compute_mfcc_frames(reference, sample_rate_hz=target_sample_rate_hz)
-    if predicted_frames.numel() == 0 or reference_frames.numel() == 0:
-        return 0.0
-
-    predicted_np = predicted_frames.numpy()
-    reference_np = reference_frames.numpy()
-    deltas = predicted_np[:, None, :] - reference_np[None, :, :]
-    euclidean_cost = np.linalg.norm(deltas, axis=2)
-    average_distance = _dtw_average_distance(euclidean_cost)
-    return float((10.0 / np.log(10.0)) * np.sqrt(2.0) * average_distance)
+    return _compute_mcd_from_aligned_metric_waveforms(
+        predicted,
+        reference,
+        sample_rate_hz=target_sample_rate_hz,
+    )
 
 
 def prepare_reference_waveforms_for_objective_metrics(
@@ -605,16 +669,13 @@ def compute_waveform_objective_metrics(
     sample_rate_hz: int,
     target_sample_rate_hz: int = _WAVEFORM_METRIC_SAMPLE_RATE_HZ,
     prepared_reference_waveforms_for_metrics: list[torch.Tensor] | None = None,
+    num_workers: int | None = None,
+    progress_callback=None,
 ) -> dict[str, float]:
-    pesq_module = _load_metric_dependency("pesq", "pesq")
-    pystoi_module = _load_metric_dependency("pystoi", "pystoi")
     if prepared_reference_waveforms_for_metrics is not None and len(prepared_reference_waveforms_for_metrics) != len(reference_waveforms):
         raise ValueError("prepared_reference_waveforms_for_metrics must align with reference_waveforms")
 
-    pesq_scores: list[float] = []
-    stoi_scores: list[float] = []
-    estoi_scores: list[float] = []
-    mcd_scores: list[float] = []
+    metric_inputs: list[tuple[np.ndarray, np.ndarray, int]] = []
 
     for index, (predicted_waveform, reference_waveform) in enumerate(
         zip(predicted_waveforms, reference_waveforms, strict=True)
@@ -634,32 +695,40 @@ def compute_waveform_objective_metrics(
                 sample_rate_hz=sample_rate_hz,
                 target_sample_rate_hz=target_sample_rate_hz,
             )
-        predicted_np = predicted.numpy().astype(np.float32)
-        reference_np = reference.numpy().astype(np.float32)
-        try:
-            pesq_value = float(pesq_module.pesq(target_sample_rate_hz, reference_np, predicted_np, "wb"))
-        except Exception:
-            pesq_value = 0.0
-        try:
-            stoi_value = float(pystoi_module.stoi(reference_np, predicted_np, target_sample_rate_hz, extended=False))
-        except Exception:
-            stoi_value = 0.0
-        try:
-            estoi_value = float(pystoi_module.stoi(reference_np, predicted_np, target_sample_rate_hz, extended=True))
-        except Exception:
-            estoi_value = 0.0
-        pesq_scores.append(0.0 if not np.isfinite(pesq_value) else pesq_value)
-        stoi_scores.append(0.0 if not np.isfinite(stoi_value) else stoi_value)
-        estoi_scores.append(0.0 if not np.isfinite(estoi_value) else estoi_value)
-        mcd_scores.append(
-            compute_mcd(
-                predicted_waveform,
-                reference_waveform,
-                sample_rate_hz=sample_rate_hz,
-                target_sample_rate_hz=target_sample_rate_hz,
-                prepared_reference_waveform_for_metrics=prepared_reference,
+        metric_inputs.append(
+            (
+                predicted.numpy().astype(np.float32),
+                reference.numpy().astype(np.float32),
+                target_sample_rate_hz,
             )
         )
+
+    resolved_num_workers = _resolve_waveform_metric_workers(metric_inputs, num_workers)
+    chunksize = _resolve_waveform_metric_chunksize(metric_inputs, resolved_num_workers)
+    progress_every = _resolve_waveform_metric_progress_interval(metric_inputs)
+    metric_scores: list[tuple[float, float, float, float]] = []
+    if resolved_num_workers == 1:
+        for index, item in enumerate(metric_inputs, start=1):
+            metric_scores.append(_compute_single_waveform_metric_bundle(item))
+            if progress_callback is not None and (index == len(metric_inputs) or index % progress_every == 0):
+                progress_callback(index, len(metric_inputs))
+    else:
+        with ProcessPoolExecutor(
+            max_workers=resolved_num_workers,
+            mp_context=mp.get_context("spawn"),
+        ) as executor:
+            for index, score in enumerate(
+                executor.map(_compute_single_waveform_metric_bundle, metric_inputs, chunksize=chunksize),
+                start=1,
+            ):
+                metric_scores.append(score)
+                if progress_callback is not None and (index == len(metric_inputs) or index % progress_every == 0):
+                    progress_callback(index, len(metric_inputs))
+
+    pesq_scores = [item[0] for item in metric_scores]
+    stoi_scores = [item[1] for item in metric_scores]
+    estoi_scores = [item[2] for item in metric_scores]
+    mcd_scores = [item[3] for item in metric_scores]
 
     return {
         "tts_waveform_pesq": float(sum(pesq_scores) / len(pesq_scores)),
@@ -686,6 +755,8 @@ def summarize_generated_tts_outputs(
     prepared_reference_waveforms_for_metrics: list[torch.Tensor] | None = None,
     device: torch.device | None = None,
     asr_batch_size: int = 8,
+    waveform_metric_workers: int | None = None,
+    waveform_render_batch_size: int | None = None,
     progress_callback=None,
     speecht5_local_files_only: bool = True,
     speecht5_cache_dir: str | None = None,
@@ -693,12 +764,19 @@ def summarize_generated_tts_outputs(
     if eval_profile not in (TTS_EVAL_PROFILE_FAST, TTS_EVAL_PROFILE_FULL):
         raise ValueError(f"Unsupported TTS eval profile: {eval_profile}")
 
-    def _emit_progress(stage_name: str, *, event: str, stage_elapsed_sec: float | None = None) -> None:
+    def _emit_progress(
+        stage_name: str,
+        *,
+        event: str,
+        stage_elapsed_sec: float | None = None,
+        **extra: float | str,
+    ) -> None:
         if progress_callback is None:
             return
         payload: dict[str, float | str] = {"event": event}
         if stage_elapsed_sec is not None:
             payload["stage_elapsed_sec"] = float(stage_elapsed_sec)
+        payload.update(extra)
         progress_callback(stage_name, payload)
 
     stage_started_at = perf_counter()
@@ -714,6 +792,7 @@ def summarize_generated_tts_outputs(
         mel_backend_name=mel_backend_name,
         waveform_backend_name=waveform_backend_name,
         device=device,
+        max_batch_size=waveform_render_batch_size,
         speecht5_local_files_only=speecht5_local_files_only,
         speecht5_cache_dir=speecht5_cache_dir,
     )
@@ -733,6 +812,7 @@ def summarize_generated_tts_outputs(
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            max_batch_size=waveform_render_batch_size,
             speecht5_local_files_only=speecht5_local_files_only,
             speecht5_cache_dir=speecht5_cache_dir,
         )
@@ -764,11 +844,82 @@ def summarize_generated_tts_outputs(
                 reference_waveforms=reference_waveforms,
                 sample_rate_hz=sample_rate_hz,
                 prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
+                num_workers=waveform_metric_workers,
+                progress_callback=lambda completed, total: _emit_progress(
+                    "waveform_metrics",
+                    event="progress",
+                    waveform_metric_completed_examples=float(completed),
+                    waveform_metric_total_examples=float(total),
+                ),
             )
         )
         _emit_progress("waveform_metrics", event="done", stage_elapsed_sec=perf_counter() - stage_started_at)
     _emit_progress("summary_complete", event="done")
     return summary
+
+
+def _resolve_waveform_metric_workers(
+    metric_inputs: list[tuple[np.ndarray, np.ndarray, int]],
+    num_workers: int | None,
+) -> int:
+    if len(metric_inputs) <= 1:
+        return 1
+    if num_workers is not None:
+        return max(1, int(num_workers))
+    cpu_count = os.cpu_count() or 1
+    return max(1, min(len(metric_inputs), cpu_count, 32))
+
+
+def _resolve_waveform_metric_chunksize(
+    metric_inputs: list[tuple[np.ndarray, np.ndarray, int]],
+    num_workers: int,
+) -> int:
+    if len(metric_inputs) <= 1:
+        return 1
+    return max(1, len(metric_inputs) // max(1, num_workers * 8))
+
+
+def _resolve_waveform_metric_progress_interval(
+    metric_inputs: list[tuple[np.ndarray, np.ndarray, int]],
+) -> int:
+    if len(metric_inputs) <= 20:
+        return 1
+    return max(1, len(metric_inputs) // 20)
+
+
+def _compute_single_waveform_metric_bundle(
+    metric_input: tuple[np.ndarray, np.ndarray, int]
+) -> tuple[float, float, float, float]:
+    predicted_np, reference_np, target_sample_rate_hz = metric_input
+    pesq_module = _load_metric_dependency("pesq", "pesq")
+    pystoi_module = _load_metric_dependency("pystoi", "pystoi")
+
+    try:
+        pesq_value = float(pesq_module.pesq(target_sample_rate_hz, reference_np, predicted_np, "wb"))
+    except Exception:
+        pesq_value = 0.0
+    try:
+        stoi_value = float(pystoi_module.stoi(reference_np, predicted_np, target_sample_rate_hz, extended=False))
+    except Exception:
+        stoi_value = 0.0
+    try:
+        estoi_value = float(pystoi_module.stoi(reference_np, predicted_np, target_sample_rate_hz, extended=True))
+    except Exception:
+        estoi_value = 0.0
+
+    predicted_tensor = torch.from_numpy(predicted_np)
+    reference_tensor = torch.from_numpy(reference_np)
+    mcd_value = _compute_mcd_from_aligned_metric_waveforms(
+        predicted_tensor,
+        reference_tensor,
+        sample_rate_hz=target_sample_rate_hz,
+    )
+    return (
+        0.0 if not np.isfinite(pesq_value) else pesq_value,
+        0.0 if not np.isfinite(stoi_value) else stoi_value,
+        0.0 if not np.isfinite(estoi_value) else estoi_value,
+        mcd_value,
+    )
 
 
 def save_tts_artifacts(

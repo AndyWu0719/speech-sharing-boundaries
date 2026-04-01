@@ -18,6 +18,18 @@ TASK_SPECS = {
         "Faithful SpeechT5-style full-share unified row with official-base-initialized shared backbone and alignable route modules.",
         "full_shared_baseline",
     ),
+    "shared_trunk_baseline": TaskSpec(
+        "shared_trunk_baseline",
+        "train",
+        "Matched shared-trunk unified row with private encoder edge blocks and private decoder tails around a shared semantic trunk.",
+        "shared_trunk_baseline",
+    ),
+    "private_tts_tail_control": TaskSpec(
+        "private_tts_tail_control",
+        "train",
+        "Control unified row that keeps the full-shared backbone while giving only TTS a factorized-sized private decoder tail.",
+        "private_tts_tail_control",
+    ),
     "factorized_baseline": TaskSpec(
         "factorized_baseline",
         "train",

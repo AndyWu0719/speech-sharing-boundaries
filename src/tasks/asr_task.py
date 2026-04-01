@@ -19,6 +19,8 @@ from src.models.baselines.asr_family_baselines import (
     FactorizedASRFamilyBaselineModel,
     FullSharedASRFamilyBaselineModel,
 )
+from src.models.registry import model_names_are_compatible, resolve_canonical_model_name
+from src.utils.lr_schedule import compute_learning_rate
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -119,7 +121,7 @@ class ASRTask:
         )
 
     def build_model(self) -> torch.nn.Module:
-        model_name = str(self.cfg.model.name)
+        model_name = resolve_canonical_model_name(str(self.cfg.model.name))
         if model_name == "asr_speecht5_warmstart_a1":
             cache_dir = self.cfg.model.get("cache_dir")
             return ASRSpeechT5WarmstartA1Model(
@@ -189,6 +191,22 @@ class ASRTask:
             f"{model_name}. Active ASR surface only supports "
             "{'asr_speecht5_warmstart_a1', 'full_shared_asr_family_baseline', 'factorized_asr_family_baseline'}."
         )
+
+    def _learning_rate_for_step(self, step_in_run: int, total_steps: int, *, completed_steps_before_run: int = 0) -> float:
+        base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
+        return compute_learning_rate(
+            schedule_name=str(self.cfg.trainer.get("lr_scheduler", "constant")),
+            step_in_run=step_in_run,
+            total_steps=total_steps,
+            completed_steps_before_run=completed_steps_before_run,
+            base_learning_rate=base_learning_rate,
+            warmup_steps=int(self.cfg.trainer.get("warmup_steps", 0)),
+            min_learning_rate=float(self.cfg.trainer.get("min_learning_rate", base_learning_rate)),
+        )
+
+    def _set_optimizer_learning_rate(self, optimizer: AdamW, learning_rate: float) -> None:
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = learning_rate
 
     def _checkpoint_payload(
         self,
@@ -263,7 +281,7 @@ class ASRTask:
         checkpoint = torch.load(checkpoint_path, map_location=device)
         if checkpoint.get("task_name") != str(self.cfg.task.name):
             raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {self.cfg.task.name}")
-        if checkpoint.get("model_name") != str(self.cfg.model.name):
+        if not model_names_are_compatible(str(self.cfg.model.name), str(checkpoint.get("model_name"))):
             raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {self.cfg.model.name}")
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
@@ -282,19 +300,36 @@ class ASRTask:
             weight_decay=float(self.cfg.trainer.get("weight_decay", 0.0)),
         )
         resumed_steps = self._maybe_load_checkpoint(model, optimizer, device)
+        self._set_optimizer_learning_rate(
+            optimizer,
+            self._learning_rate_for_step(0, max_steps, completed_steps_before_run=resumed_steps),
+        )
         reporter = TrainProgressReporter(
             task_name=str(self.cfg.task.name),
             max_steps=max_steps,
             start_step=resumed_steps,
             log_every_n_steps=int(self.cfg.trainer.get("log_every_n_steps", 100)),
         )
-        reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
+        reporter.log_start(
+            extra_metrics={
+                "learning_rate": optimizer.param_groups[0]["lr"],
+                "lr_scheduler": str(self.cfg.trainer.get("lr_scheduler", "constant")),
+                "warmup_steps": int(self.cfg.trainer.get("warmup_steps", 0)),
+            }
+        )
 
         last_loss = 0.0
         train_loss_source = "native_model_loss"
         completed_steps = resumed_steps
         readout_paths: list[Path] = []
         for step_index, batch in zip(range(max_steps), self._iter_train_batches(), strict=False):
+            step_in_run = step_index + 1
+            current_learning_rate = self._learning_rate_for_step(
+                step_in_run,
+                max_steps,
+                completed_steps_before_run=resumed_steps,
+            )
+            self._set_optimizer_learning_rate(optimizer, current_learning_rate)
             completed_steps = resumed_steps + step_index + 1
             batch = _move_asr_batch(batch, device)
             optimizer.zero_grad()
@@ -314,7 +349,7 @@ class ASRTask:
                 completed_steps,
                 {
                     "loss": last_loss,
-                    "learning_rate": optimizer.param_groups[0]["lr"],
+                    "learning_rate": current_learning_rate,
                     "audio_frames": int(batch.audio_lens.max().item()),
                 },
             )
@@ -343,7 +378,7 @@ def load_asr_checkpoint(
     checkpoint = torch.load(checkpoint_path, map_location=map_location)
     if checkpoint.get("task_name") != str(cfg.task.name):
         raise ValueError(f"Checkpoint task mismatch: {checkpoint.get('task_name')} != {cfg.task.name}")
-    if checkpoint.get("model_name") != str(cfg.model.name):
+    if not model_names_are_compatible(str(cfg.model.name), str(checkpoint.get("model_name"))):
         raise ValueError(f"Checkpoint model mismatch: {checkpoint.get('model_name')} != {cfg.model.name}")
 
     task = ASRTask(cfg)

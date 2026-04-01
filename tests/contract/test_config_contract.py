@@ -19,6 +19,8 @@ ACTIVE_TASKS = [
     "asr_only",
     "tts_only",
     "full_shared_baseline",
+    "shared_trunk_baseline",
+    "private_tts_tail_control",
     "factorized_baseline",
 ]
 
@@ -31,6 +33,8 @@ ACTIVE_MODELS = [
     "full_shared_tts_family_baseline",
     "factorized_tts_family_baseline",
     "full_shared_baseline",
+    "shared_trunk_baseline",
+    "private_tts_tail_control",
     "factorized_baseline",
 ]
 
@@ -116,6 +120,22 @@ def test_current_runner_contracts_resolve_expected_task_classes() -> None:
             "model=full_shared_baseline",
             "trainer=phasea_unified_speecht5_faithful_100k",
             "experiment=phasea_full_shared_baseline_clean100k",
+            UnifiedTask,
+        ),
+        (
+            "task=shared_trunk_baseline",
+            "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+            "model=shared_trunk_baseline",
+            "trainer=phasea_unified_speecht5_faithful_100k",
+            "experiment=phasea_shared_trunk_baseline_clean100k",
+            UnifiedTask,
+        ),
+        (
+            "task=private_tts_tail_control",
+            "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+            "model=private_tts_tail_control",
+            "trainer=phasea_unified_speecht5_faithful_100k",
+            "experiment=phasea_private_tts_tail_control_clean100k",
             UnifiedTask,
         ),
         (
@@ -248,6 +268,60 @@ def test_factorized_clean100k_surface_uses_pure_clean_training_and_devclean_eval
     )
     assert cfg.experiment.readout_steps == []
     assert cfg.experiment.tts_eval_profile == "full"
+
+
+@pytest.mark.parametrize(
+    ("task_name", "model_name", "experiment_name"),
+    [
+        ("full_shared_baseline", "full_shared_baseline", "full_shared_baseline_460h_200k"),
+        ("shared_trunk_baseline", "shared_trunk_baseline", "shared_trunk_baseline_460h_200k"),
+        ("factorized_baseline", "factorized_baseline", "factorized_baseline_460h_200k"),
+    ],
+)
+def test_unified_200k_cosine_surface_extends_training_budget_with_scheduler(
+    task_name: str,
+    model_name: str,
+    experiment_name: str,
+) -> None:
+    cfg = compose_config(
+        f"task={task_name}",
+        "data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment",
+        f"model={model_name}",
+        "trainer=phasea_unified_speecht5_faithful_200k_cosine",
+        f"experiment={experiment_name}",
+        "runtime=gpu0123",
+    )
+
+    assert cfg.trainer.max_steps == 200000
+    assert cfg.trainer.lr_scheduler == "linear_warmup_cosine_decay"
+    assert cfg.trainer.warmup_steps == 2000
+    assert cfg.trainer.min_learning_rate == pytest.approx(1.0e-5)
+    assert cfg.runtime.cuda_visible_devices == "0,1,2,3"
+    assert cfg.runtime.nproc_per_node == 4
+    assert cfg.experiment.readout_steps[0] == 10000
+    assert cfg.experiment.readout_steps[-1] == 200000
+
+
+def test_warmstart_anchor_alias_surfaces_drop_a1_from_external_names() -> None:
+    asr_cfg = compose_config(
+        "task=asr_only",
+        "data=librispeech_phasea_clean100_devclean",
+        "model=asr_speecht5_warmstart",
+        "trainer=phasea_asr_warmstart_200k",
+        "experiment=phasea_asr_warmstart_200k",
+    )
+    tts_cfg = compose_config(
+        "task=tts_only",
+        "data=libritts_phasea_clean100_holdout",
+        "model=tts_speecht5_warmstart",
+        "trainer=phasea_tts_warmstart_200k",
+        "experiment=phasea_tts_warmstart_200k",
+    )
+
+    assert asr_cfg.model.name == "asr_speecht5_warmstart"
+    assert tts_cfg.model.name == "tts_speecht5_warmstart"
+    assert get_model_spec("asr_speecht5_warmstart").family == "asr_only"
+    assert get_model_spec("tts_speecht5_warmstart").family == "tts_only"
 
 
 @pytest.mark.parametrize(

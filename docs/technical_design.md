@@ -5,6 +5,7 @@
 The repository is intentionally reduced to the surfaces that matter for:
 
 - the frozen SpeechT5-style full-share baseline
+- the current SpeechT5-family shared-trunk baseline
 - current single-task anchors and controls
 - the next matched factorized implementation
 
@@ -13,6 +14,8 @@ Active task surfaces:
 - `asr_only`
 - `tts_only`
 - `full_shared_baseline`
+- `shared_trunk_baseline`
+- `factorized_baseline`
 
 Active model surfaces:
 
@@ -20,12 +23,14 @@ Active model surfaces:
 - `tts_speecht5_external_control`
 - `tts_speecht5_warmstart_a1`
 - `full_shared_baseline`
+- `shared_trunk_baseline`
+- `factorized_baseline`
 
-Legacy shared-trunk, old U-full, repair-only unified branches, and toy ablation rows are no longer part of the active code path.
+Legacy U0 shared-trunk, old U-full, repair-only unified branches, and toy ablation rows are no longer part of the active code path.
 
-## Current Full-Share Architecture
+## Current Unified Architecture Family
 
-### Unified backbone
+### `full_shared_baseline`
 
 `full_shared_baseline` keeps:
 
@@ -60,6 +65,31 @@ The TTS route uses:
 - SpeechT5 mel frontend
 - SpeechT5 HiFi-GAN waveform backend for evaluation
 
+### `shared_trunk_baseline`
+
+`shared_trunk_baseline` reuses the same SpeechT5 family anchors, official-base
+bundle, trainer surface, and evaluation stack as the other active unified rows.
+
+Its only intended mechanism change is the sharing boundary:
+
+- private encoder edge block per route
+- shared encoder suffix
+- shared decoder prefix
+- private decoder tail per route
+- no explicit `z_c / z_a` split
+
+This makes it the active partial-share control between:
+
+- `full_shared_baseline`
+- `factorized_baseline`
+
+### `factorized_baseline`
+
+`factorized_baseline` keeps the same family and runtime surface, but shifts more
+decoder capacity into task-private tails. In the current SpeechT5-family matched
+surface, this is still a no-`z_a` row; the intended claim is about the sharing
+boundary, not an added acoustic latent.
+
 ## Data And Cache Design
 
 The current unified clean-only surface is:
@@ -80,7 +110,9 @@ Current acceleration surfaces:
 - mel cache
 - cached-speaker path can skip reference-audio loading when possible
 
-These are no longer optional experimental hacks. They are part of the standard full-share and future factorized runtime.
+These are no longer optional experimental hacks. They are part of the standard
+`full_shared_baseline`, `shared_trunk_baseline`, and `factorized_baseline`
+runtime.
 
 ## Checkpoint And Eval Design
 
@@ -119,7 +151,7 @@ instead of assuming that `latest.pt` is canonical.
 
 ## Next Factorized Design Constraints
 
-The next factorized implementation should reuse the current technical chassis:
+The active unified mechanism rows should reuse the same technical chassis:
 
 - same official-base initialization family
 - same caches
@@ -129,11 +161,10 @@ The next factorized implementation should reuse the current technical chassis:
 
 The only intended change is the sharing boundary.
 
-High-level factorized target:
+High-level target:
 
-- shared content path remains common
-- task-private acoustic handling is introduced where generation needs it
-- TTS keeps private acoustic/state-sensitive capacity
-- ASR remains aligned to the shared content path
+- `full_shared_baseline`: maximal backbone sharing
+- `shared_trunk_baseline`: private edge blocks around a shared semantic trunk
+- `factorized_baseline`: smaller shared decoder content path with larger private decoder tails
 
-This next factorized row should be a matched counterpart to `full_shared_baseline`, not a new platform.
+These rows are intended to be matched counterparts, not separate platforms.

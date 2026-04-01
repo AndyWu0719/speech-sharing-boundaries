@@ -9,6 +9,12 @@ import torch.nn.functional as F
 from src.data.tokenizer import GraphemeTokenizer
 
 
+def _normalize_hf_text(text: str) -> str:
+    # Match Hugging Face Evaluate's WER/CER whitespace handling, which delegates
+    # to jiwer's RemoveMultipleSpaces + Strip transforms before token reduction.
+    return " ".join(text.split())
+
+
 def _edit_distance(reference: Sequence[str], hypothesis: Sequence[str]) -> int:
     rows = len(reference) + 1
     cols = len(hypothesis) + 1
@@ -41,8 +47,10 @@ def compute_wer(references: list[str], hypotheses: list[str]) -> float:
     total_edits = 0
 
     for reference, hypothesis in zip(references, hypotheses, strict=True):
-        ref_words = reference.split()
-        hyp_words = hypothesis.split()
+        normalized_reference = _normalize_hf_text(reference)
+        normalized_hypothesis = _normalize_hf_text(hypothesis)
+        ref_words = [] if normalized_reference == "" else normalized_reference.split(" ")
+        hyp_words = [] if normalized_hypothesis == "" else normalized_hypothesis.split(" ")
         total_words += len(ref_words)
         total_edits += _edit_distance(ref_words, hyp_words)
 
@@ -54,8 +62,8 @@ def compute_cer(references: list[str], hypotheses: list[str]) -> float:
     total_edits = 0
 
     for reference, hypothesis in zip(references, hypotheses, strict=True):
-        ref_chars = list(reference)
-        hyp_chars = list(hypothesis)
+        ref_chars = list(_normalize_hf_text(reference))
+        hyp_chars = list(_normalize_hf_text(hypothesis))
         total_chars += len(ref_chars)
         total_edits += _edit_distance(ref_chars, hyp_chars)
 

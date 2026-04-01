@@ -39,18 +39,24 @@ from src.evaluation.tts_metrics import (
     compute_finite_output_rate,
     compute_mel_l1,
     compute_non_silent_rate,
+    prepare_reference_waveforms_for_objective_metrics,
     prefix_tts_summary_keys,
+    render_mels_to_waveforms,
     save_tts_artifacts,
     summarize_generated_tts_outputs,
     trim_reference_mels,
     trim_generated_mels,
+    TTS_EVAL_PROFILE_FULL,
 )
 from src.models.registry import model_names_are_compatible
 from src.models.unified.factorized_baseline import FactorizedBaselineModel
 from src.models.unified.full_shared_baseline import FullSharedBaselineModel
+from src.models.unified.private_tts_tail_control import PrivateTTSTailControlModel
+from src.models.unified.shared_trunk_baseline import SharedTrunkBaselineModel
 from src.probes.features import speaker_leakage_gap, summarize_latent_statistics
 from src.probes.train_probe import evaluate_nearest_centroid_probe, fit_nearest_centroid_probe
 from src.tasks.registry import task_names_are_compatible
+from src.utils.lr_schedule import compute_learning_rate
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -165,6 +171,22 @@ def _resolve_factorized_baseline_route_freeze_modules(cfg: DictConfig) -> tuple[
     trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
     future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
     if not model_names_are_compatible(str(cfg.model.get("name")), "factorized_baseline"):
+        return trainable_modules, future_unfreeze_modules
+    return trainable_modules, future_unfreeze_modules
+
+
+def _resolve_shared_trunk_baseline_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
+    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
+    if not model_names_are_compatible(str(cfg.model.get("name")), "shared_trunk_baseline"):
+        return trainable_modules, future_unfreeze_modules
+    return trainable_modules, future_unfreeze_modules
+
+
+def _resolve_private_tts_tail_control_route_freeze_modules(cfg: DictConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    trainable_modules = tuple(str(item) for item in cfg.model.trainable_modules)
+    future_unfreeze_modules = tuple(str(item) for item in cfg.model.future_unfreeze_modules)
+    if not model_names_are_compatible(str(cfg.model.get("name")), "private_tts_tail_control"):
         return trainable_modules, future_unfreeze_modules
     return trainable_modules, future_unfreeze_modules
 
@@ -412,6 +434,7 @@ class UnifiedTask:
     def build_asr_eval_dataloader(self) -> DataLoader:
         eval_split = self.cfg.data.asr.get("eval_split")
         eval_dataset_root = self.cfg.data.asr.get("eval_dataset_root")
+        eval_num_workers = int(self.cfg.data.asr.get("eval_num_workers", self.cfg.data.asr.num_workers))
         return DataLoader(
             self.build_asr_dataset(
                 split_override=None if eval_split is None else _to_plain_value(eval_split),
@@ -419,22 +442,42 @@ class UnifiedTask:
             ),
             batch_size=int(self.cfg.data.asr.get("eval_batch_size", self.cfg.data.asr.batch_size)),
             shuffle=False,
-            num_workers=int(self.cfg.data.asr.num_workers),
+            num_workers=eval_num_workers,
             collate_fn=_ASRMetadataCollator(self.tokenizer),
         )
 
     def build_tts_eval_dataloader(self) -> DataLoader:
         eval_split = self.cfg.data.tts.get("eval_split")
         eval_dataset_root = self.cfg.data.tts.get("eval_dataset_root")
+        eval_num_workers = int(self.cfg.data.tts.get("eval_num_workers", self.cfg.data.tts.num_workers))
+        dataloader_kwargs: dict[str, object] = {
+            "batch_size": int(self.cfg.data.tts.get("eval_batch_size", self.cfg.data.tts.batch_size)),
+            "shuffle": False,
+            "num_workers": eval_num_workers,
+            "collate_fn": _TTSMetadataCollator(self.tokenizer),
+        }
+        eval_pin_memory_cfg = self.cfg.data.tts.get("eval_pin_memory")
+        if eval_pin_memory_cfg not in (None, "", "null"):
+            dataloader_kwargs["pin_memory"] = bool(eval_pin_memory_cfg)
+        elif "pin_memory" in self.cfg.data.tts:
+            dataloader_kwargs["pin_memory"] = bool(self.cfg.data.tts.get("pin_memory", False))
+        if eval_num_workers > 0:
+            eval_persistent_workers_cfg = self.cfg.data.tts.get("eval_persistent_workers")
+            if eval_persistent_workers_cfg not in (None, "", "null"):
+                dataloader_kwargs["persistent_workers"] = bool(eval_persistent_workers_cfg)
+            elif "persistent_workers" in self.cfg.data.tts:
+                dataloader_kwargs["persistent_workers"] = bool(self.cfg.data.tts.get("persistent_workers", False))
+            eval_prefetch_factor_cfg = self.cfg.data.tts.get("eval_prefetch_factor")
+            if eval_prefetch_factor_cfg not in (None, "", "null"):
+                dataloader_kwargs["prefetch_factor"] = int(eval_prefetch_factor_cfg)
+            elif "prefetch_factor" in self.cfg.data.tts and self.cfg.data.tts.get("prefetch_factor") not in (None, "", "null"):
+                dataloader_kwargs["prefetch_factor"] = int(self.cfg.data.tts.prefetch_factor)
         return DataLoader(
             self.build_tts_dataset(
                 split_override=None if eval_split is None else _to_plain_value(eval_split),
                 dataset_root_override=None if eval_dataset_root in (None, "", "null") else _to_plain_value(eval_dataset_root),
             ),
-            batch_size=int(self.cfg.data.tts.get("eval_batch_size", self.cfg.data.tts.batch_size)),
-            shuffle=False,
-            num_workers=int(self.cfg.data.tts.num_workers),
-            collate_fn=_TTSMetadataCollator(self.tokenizer),
+            **dataloader_kwargs,
         )
 
     def build_model(self) -> torch.nn.Module:
@@ -517,10 +560,89 @@ class UnifiedTask:
                 tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
                 decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
             )
+        if model_names_are_compatible(model_name, "shared_trunk_baseline"):
+            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
+                raise ValueError(
+                    "Shared-trunk baseline requires matching ASR/TTS sample rates, received "
+                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
+                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
+                )
+            cache_dir = self.cfg.model.get("cache_dir")
+            official_base_converted_dir = self.cfg.model.get("official_base_converted_dir")
+            trainable_modules, future_unfreeze_modules = _resolve_shared_trunk_baseline_route_freeze_modules(self.cfg)
+            return SharedTrunkBaselineModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=(
+                    None
+                    if official_base_converted_dir in (None, "", "null")
+                    else str(official_base_converted_dir)
+                ),
+                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=trainable_modules,
+                future_unfreeze_modules=future_unfreeze_modules,
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                encoder_private_prefix_layers=int(self.cfg.model.encoder_private_prefix_layers),
+                decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
+            )
+        if model_names_are_compatible(model_name, "private_tts_tail_control"):
+            if int(self.cfg.data.asr.sample_rate_hz) != int(self.cfg.data.tts.sample_rate_hz):
+                raise ValueError(
+                    "Private-TTS-tail control requires matching ASR/TTS sample rates, received "
+                    f"asr.sample_rate_hz={self.cfg.data.asr.sample_rate_hz} and "
+                    f"tts.sample_rate_hz={self.cfg.data.tts.sample_rate_hz}"
+                )
+            cache_dir = self.cfg.model.get("cache_dir")
+            official_base_converted_dir = self.cfg.model.get("official_base_converted_dir")
+            trainable_modules, future_unfreeze_modules = _resolve_private_tts_tail_control_route_freeze_modules(
+                self.cfg
+            )
+            return PrivateTTSTailControlModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=(
+                    None
+                    if official_base_converted_dir in (None, "", "null")
+                    else str(official_base_converted_dir)
+                ),
+                sample_rate_hz=int(self.cfg.data.asr.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=trainable_modules,
+                future_unfreeze_modules=future_unfreeze_modules,
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if cache_dir in (None, "", "null") else str(cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
+            )
         raise KeyError(
             "Unsupported unified model: "
             f"{model_name}. Active unified surface only supports "
-            "{'full_shared_baseline', 'factorized_baseline'}."
+            "{'full_shared_baseline', 'shared_trunk_baseline', 'private_tts_tail_control', 'factorized_baseline'}."
         )
 
     def _masked_l1(self, prediction: torch.Tensor, target: torch.Tensor, mel_lens: torch.Tensor) -> torch.Tensor:
@@ -681,6 +803,22 @@ class UnifiedTask:
             dist.barrier()
         return checkpoint_path
 
+    def _learning_rate_for_step(self, step_in_run: int, total_steps: int, *, completed_steps_before_run: int = 0) -> float:
+        base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
+        return compute_learning_rate(
+            schedule_name=str(self.cfg.trainer.get("lr_scheduler", "constant")),
+            step_in_run=step_in_run,
+            total_steps=total_steps,
+            completed_steps_before_run=completed_steps_before_run,
+            base_learning_rate=base_learning_rate,
+            warmup_steps=int(self.cfg.trainer.get("warmup_steps", 0)),
+            min_learning_rate=float(self.cfg.trainer.get("min_learning_rate", base_learning_rate)),
+        )
+
+    def _set_optimizer_learning_rate(self, optimizer: AdamW, learning_rate: float) -> None:
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = learning_rate
+
     def run_train(self, max_steps: int) -> dict[str, object]:
         context = _setup_training_context(self.cfg)
         completed_steps = 0
@@ -695,6 +833,10 @@ class UnifiedTask:
                 weight_decay=float(self.cfg.trainer.get("weight_decay", 0.0)),
             )
             resumed_steps = self._maybe_load_checkpoint(model, optimizer, context.device)
+            self._set_optimizer_learning_rate(
+                optimizer,
+                self._learning_rate_for_step(0, max_steps, completed_steps_before_run=resumed_steps),
+            )
             reporter = TrainProgressReporter(
                 task_name=str(self.cfg.task.name),
                 max_steps=max_steps,
@@ -702,7 +844,13 @@ class UnifiedTask:
                 log_every_n_steps=int(self.cfg.trainer.get("log_every_n_steps", 100)),
                 is_primary=context.is_primary,
             )
-            reporter.log_start(extra_metrics={"learning_rate": optimizer.param_groups[0]["lr"]})
+            reporter.log_start(
+                extra_metrics={
+                    "learning_rate": optimizer.param_groups[0]["lr"],
+                    "lr_scheduler": str(self.cfg.trainer.get("lr_scheduler", "constant")),
+                    "warmup_steps": int(self.cfg.trainer.get("warmup_steps", 0)),
+                }
+            )
             last_loss = 0.0
             asr_steps = 0
             tts_steps = 0
@@ -720,6 +868,13 @@ class UnifiedTask:
                 tts_loader, tts_sampler = self.build_tts_dataloader(shuffle=True, context=context)
                 tts_iter = self._iter_batches(tts_loader, tts_sampler)
             for step_index in range(max_steps):
+                step_in_run = step_index + 1
+                current_learning_rate = self._learning_rate_for_step(
+                    step_in_run,
+                    max_steps,
+                    completed_steps_before_run=resumed_steps,
+                )
+                self._set_optimizer_learning_rate(optimizer, current_learning_rate)
                 completed_steps = resumed_steps + step_index + 1
                 step_name = schedule[step_index % len(schedule)]
                 optimizer.zero_grad(set_to_none=True)
@@ -758,7 +913,7 @@ class UnifiedTask:
                     {
                         "loss": last_loss,
                         "step_type": step_name,
-                        "learning_rate": optimizer.param_groups[0]["lr"],
+                        "learning_rate": current_learning_rate,
                         "asr_steps": asr_steps,
                         "tts_steps": tts_steps,
                         **step_output.losses,
@@ -1050,6 +1205,32 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
         expensive_trimmed_mels = tts_trimmed_mels[:metric_limit]
         expensive_reference_mels = tts_reference_mels[:metric_limit]
         expensive_references = tts_references[:metric_limit]
+        expensive_reference_waveforms = None
+        prepared_reference_waveforms_for_metrics = None
+        if tts_eval_profile == TTS_EVAL_PROFILE_FULL:
+            reference_stage_started_at = perf_counter()
+            _persist_running_eval_summary("prepare_reference_waveforms", stage_event="start")
+            expensive_reference_waveforms = render_mels_to_waveforms(
+                expensive_reference_mels,
+                sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
+                n_fft=int(cfg.data.tts.n_fft),
+                hop_length=int(cfg.data.tts.hop_length),
+                win_length=int(cfg.data.tts.win_length),
+                n_mels=int(cfg.data.tts.n_mels),
+                mel_backend_name=tts_mel_backend_name,
+                waveform_backend_name=tts_waveform_backend_name,
+                device=device,
+            )
+            prepared_reference_waveforms_for_metrics = prepare_reference_waveforms_for_objective_metrics(
+                expensive_reference_waveforms,
+                sample_rate_hz=int(cfg.data.tts.sample_rate_hz),
+            )
+            summary_stage_timings["prepare_reference_waveforms"] = perf_counter() - reference_stage_started_at
+            _persist_running_eval_summary(
+                "prepare_reference_waveforms",
+                stage_event="done",
+                unified_eval_stage_elapsed_sec=round(perf_counter() - reference_stage_started_at, 6),
+            )
         teacher_forced_tts_summary = summarize_generated_tts_outputs(
             predicted_mels=expensive_teacher_forced_trimmed_mels,
             reference_mels=expensive_reference_mels,
@@ -1063,8 +1244,20 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
+            reference_waveforms=expensive_reference_waveforms,
+            prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
             device=device,
             asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
+            waveform_metric_workers=(
+                None
+                if cfg.experiment.get("tts_waveform_metric_workers") in (None, "", "null")
+                else int(cfg.experiment.get("tts_waveform_metric_workers"))
+            ),
+            waveform_render_batch_size=(
+                None
+                if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+                else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+            ),
             progress_callback=_build_summary_progress_callback("teacher_forced"),
         )
         generated_tts_summary = summarize_generated_tts_outputs(
@@ -1080,8 +1273,20 @@ def run_unified_evaluation(cfg: DictConfig) -> dict[str, object]:
             waveform_backend_name=tts_waveform_backend_name,
             asr_backend_name=str(cfg.experiment.get("tts_intelligibility_backend", DEFAULT_TTS_ASR_BACKEND)),
             eval_profile=tts_eval_profile,
+            reference_waveforms=expensive_reference_waveforms,
+            prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
             device=device,
             asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
+            waveform_metric_workers=(
+                None
+                if cfg.experiment.get("tts_waveform_metric_workers") in (None, "", "null")
+                else int(cfg.experiment.get("tts_waveform_metric_workers"))
+            ),
+            waveform_render_batch_size=(
+                None
+                if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+                else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+            ),
             progress_callback=_build_summary_progress_callback("free_running"),
         )
         summary.update(

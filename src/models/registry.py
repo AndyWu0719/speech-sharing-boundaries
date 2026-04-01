@@ -52,6 +52,16 @@ MODEL_SPECS = {
         "unified",
         "Faithful SpeechT5-style full-share unified baseline with official-base initialization for all alignable shared and task-private modules.",
     ),
+    "shared_trunk_baseline": ModelSpec(
+        "shared_trunk_baseline",
+        "unified",
+        "Matched shared-trunk unified baseline with private encoder edge blocks, private decoder tails, and a shared middle semantic stack.",
+    ),
+    "private_tts_tail_control": ModelSpec(
+        "private_tts_tail_control",
+        "unified",
+        "Control unified row that keeps the full-shared backbone while giving only TTS a factorized-sized private decoder tail.",
+    ),
     "factorized_baseline": ModelSpec(
         "factorized_baseline",
         "unified",
@@ -61,6 +71,8 @@ MODEL_SPECS = {
 
 
 MODEL_NAME_ALIASES = {
+    "asr_speecht5_warmstart": "asr_speecht5_warmstart_a1",
+    "tts_speecht5_warmstart": "tts_speecht5_warmstart_a1",
     "unified_speecht5_u3_full_share": "full_shared_baseline",
 }
 

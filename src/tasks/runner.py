@@ -15,6 +15,8 @@ _TASK_RUNNER_FACTORIES: dict[str, TaskRunnerFactory | None] = {
     "asr_only": ASRTask,
     "tts_only": TTSTask,
     "full_shared_baseline": UnifiedTask,
+    "shared_trunk_baseline": UnifiedTask,
+    "private_tts_tail_control": UnifiedTask,
     "factorized_baseline": UnifiedTask,
 }
 

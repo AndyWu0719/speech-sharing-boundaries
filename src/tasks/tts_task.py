@@ -1,5 +1,4 @@
 import json
-import math
 from pathlib import Path
 from time import perf_counter
 
@@ -33,13 +32,14 @@ from src.evaluation.tts_metrics import (
     trim_reference_mels,
     trim_generated_mels,
 )
-from src.models.registry import get_model_spec, model_names_are_compatible
+from src.models.registry import get_model_spec, model_names_are_compatible, resolve_canonical_model_name
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
 from src.models.baselines.tts_family_baselines import (
     FactorizedTTSFamilyBaselineModel,
     FullSharedTTSFamilyBaselineModel,
 )
 from src.models.baselines.tts_speecht5_warmstart_a1 import TTSSpeechT5WarmstartA1Model
+from src.utils.lr_schedule import compute_learning_rate
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -273,7 +273,7 @@ class TTSTask:
         )
 
     def build_model(self) -> nn.Module:
-        model_name = str(self.cfg.model.name)
+        model_name = resolve_canonical_model_name(str(self.cfg.model.name))
         if model_name == "tts_speecht5_external_control":
             return SpeechT5ExternalControlModel(
                 grapheme_tokenizer=self.tokenizer,
@@ -545,24 +545,17 @@ class TTSTask:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         return int(checkpoint.get("completed_steps", 0))
 
-    def _learning_rate_for_step(self, step_in_run: int, total_steps: int) -> float:
+    def _learning_rate_for_step(self, step_in_run: int, total_steps: int, *, completed_steps_before_run: int = 0) -> float:
         base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
-        schedule_name = str(self.cfg.trainer.get("lr_scheduler", "constant"))
-        warmup_steps = max(int(self.cfg.trainer.get("warmup_steps", 0)), 0)
-        min_learning_rate = float(self.cfg.trainer.get("min_learning_rate", base_learning_rate))
-        if schedule_name == "constant":
-            return base_learning_rate
-        if schedule_name != "linear_warmup_cosine_decay":
-            raise ValueError(f"Unsupported TTS lr_scheduler: {schedule_name}")
-
-        bounded_step = max(int(step_in_run), 0)
-        if warmup_steps > 0 and bounded_step <= warmup_steps:
-            return base_learning_rate * float(bounded_step) / float(warmup_steps)
-
-        decay_steps = max(int(total_steps) - warmup_steps, 1)
-        decay_progress = min(max(bounded_step - warmup_steps, 0) / decay_steps, 1.0)
-        cosine_scale = 0.5 * (1.0 + math.cos(math.pi * decay_progress))
-        return min_learning_rate + (base_learning_rate - min_learning_rate) * cosine_scale
+        return compute_learning_rate(
+            schedule_name=str(self.cfg.trainer.get("lr_scheduler", "constant")),
+            step_in_run=step_in_run,
+            total_steps=total_steps,
+            completed_steps_before_run=completed_steps_before_run,
+            base_learning_rate=base_learning_rate,
+            warmup_steps=int(self.cfg.trainer.get("warmup_steps", 0)),
+            min_learning_rate=float(self.cfg.trainer.get("min_learning_rate", base_learning_rate)),
+        )
 
     def _set_optimizer_learning_rate(self, optimizer: AdamW, learning_rate: float) -> None:
         for param_group in optimizer.param_groups:
@@ -580,7 +573,10 @@ class TTSTask:
             weight_decay=float(self.cfg.trainer.get("weight_decay", 0.0)),
         )
         resumed_steps = self._maybe_load_checkpoint(model, optimizer, device)
-        self._set_optimizer_learning_rate(optimizer, self._learning_rate_for_step(0, max_steps))
+        self._set_optimizer_learning_rate(
+            optimizer,
+            self._learning_rate_for_step(0, max_steps, completed_steps_before_run=resumed_steps),
+        )
         reporter = TrainProgressReporter(
             task_name=str(self.cfg.task.name),
             max_steps=max_steps,
@@ -609,7 +605,11 @@ class TTSTask:
                 if completed_steps >= target_step:
                     break
                 step_in_run = completed_steps - resumed_steps + 1
-                current_learning_rate = self._learning_rate_for_step(step_in_run, max_steps)
+                current_learning_rate = self._learning_rate_for_step(
+                    step_in_run,
+                    max_steps,
+                    completed_steps_before_run=resumed_steps,
+                )
                 self._set_optimizer_learning_rate(optimizer, current_learning_rate)
                 completed_steps += 1
                 batch = _move_tts_batch(batch, device)
@@ -831,6 +831,11 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            max_batch_size=(
+                None
+                if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+                else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+            ),
             speecht5_local_files_only=speecht5_local_files_only,
             speecht5_cache_dir=speecht5_cache_dir,
         )
@@ -873,6 +878,16 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
         device=device,
         asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
+        waveform_metric_workers=(
+            None
+            if cfg.experiment.get("tts_waveform_metric_workers") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_metric_workers"))
+        ),
+        waveform_render_batch_size=(
+            None
+            if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+        ),
         progress_callback=_build_summary_progress_callback("teacher_forced"),
         speecht5_local_files_only=speecht5_local_files_only,
         speecht5_cache_dir=speecht5_cache_dir,
@@ -894,6 +909,16 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
         device=device,
         asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
+        waveform_metric_workers=(
+            None
+            if cfg.experiment.get("tts_waveform_metric_workers") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_metric_workers"))
+        ),
+        waveform_render_batch_size=(
+            None
+            if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+        ),
         progress_callback=_build_summary_progress_callback("free_running"),
         speecht5_local_files_only=speecht5_local_files_only,
         speecht5_cache_dir=speecht5_cache_dir,

@@ -30,6 +30,26 @@ Launcher wrappers:
 - [scripts/launch_eval.sh](../scripts/launch_eval.sh)
 - [scripts/run_probes.sh](../scripts/run_probes.sh)
 
+Canonical Phase A pipelines:
+
+- [scripts/run_unified_200k_pipeline.sh](../scripts/run_unified_200k_pipeline.sh)
+- [scripts/run_shared_trunk_200k_pipeline.sh](../scripts/run_shared_trunk_200k_pipeline.sh)
+- [scripts/run_private_tts_tail_control_200k_pipeline.sh](../scripts/run_private_tts_tail_control_200k_pipeline.sh)
+
+Optional helper surfaces:
+
+- [scripts/run_unified_200k_fast_sweep.sh](../scripts/run_unified_200k_fast_sweep.sh)
+- [scripts/run_unified_single_gpu_step_sweep.sh](../scripts/run_unified_single_gpu_step_sweep.sh)
+- [scripts/run_unified_single_gpu_live_step_watch.sh](../scripts/run_unified_single_gpu_live_step_watch.sh)
+
+Canonical submission workflow:
+
+- default training on `gpu23`
+- default final eval on `single_gpu`
+- optional sweep as a separate explicit step
+
+Server helper scripts may still be used for throughput, but they are not the default workflow for reproduction.
+
 ## Active Code Surfaces
 
 Current source of truth:
@@ -75,6 +95,28 @@ python -m src.train \
   experiment=phasea_full_shared_baseline_clean100k
 ```
 
+### Unified shared-trunk clean100k
+
+```bash
+python -m src.train \
+  task=shared_trunk_baseline \
+  data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment \
+  model=shared_trunk_baseline \
+  trainer=phasea_unified_speecht5_faithful_100k \
+  experiment=phasea_shared_trunk_baseline_clean100k
+```
+
+### Unified factorized clean100k
+
+```bash
+python -m src.train \
+  task=factorized_baseline \
+  data=unified_librispeech_trainclean_libritts_trainclean_u3_full_alignment \
+  model=factorized_baseline \
+  trainer=phasea_unified_speecht5_faithful_100k \
+  experiment=phasea_factorized_baseline_clean100k
+```
+
 ### Unified staged eval
 
 Full eval:
@@ -100,6 +142,15 @@ python -m src.evaluate \
   experiment=phasea_full_shared_baseline_clean100k_sweep_eval \
   experiment.checkpoint_path=<checkpoint>
 ```
+
+The `shared_trunk_baseline` and `factorized_baseline` rows use the same eval
+surface contract, with only `task=...`, `model=...`, and `experiment=...`
+swapped to their matching leaves:
+
+- `phasea_shared_trunk_baseline_clean100k_eval`
+- `phasea_shared_trunk_baseline_clean100k_sweep_eval`
+- `phasea_factorized_baseline_clean100k_eval`
+- `phasea_factorized_baseline_clean100k_sweep_eval`
 
 ## Current Cache Surfaces
 
@@ -134,6 +185,11 @@ Current large-run conventions:
 
 - train progress logged every configured `log_every_n_steps`
 - eval progress can be written to a summary path during long sweeps
+- ASR `WER/CER` should follow the current Hugging Face Evaluate semantics for
+  whitespace normalization before token reduction
+- full-profile TTS eval uses batched neural-vocoder rendering and parallel CPU
+  waveform metrics (`PESQ/STOI/ESTOI/MCD`) to shorten long `waveform_metrics`
+  stages without changing metric definitions
 - W&B remains optional only for offline/debug workflows
 
 ## Checkpoint Contract
@@ -143,6 +199,24 @@ For major unified runs:
 - preserve staged readout checkpoints
 - preserve final checkpoint
 - do not rely on a single latest checkpoint for reporting
+
+Current 200k cosine leaves:
+
+- `full_shared_baseline_460h_200k`
+- `shared_trunk_baseline_460h_200k`
+- `factorized_baseline_460h_200k`
+
+Matching eval leaves:
+
+- `full_shared_baseline_460h_200k_eval`
+- `shared_trunk_baseline_460h_200k_eval`
+- `factorized_baseline_460h_200k_eval`
+
+Matching sweep leaves:
+
+- `full_shared_baseline_460h_200k_sweep_eval`
+- `shared_trunk_baseline_460h_200k_sweep_eval`
+- `factorized_baseline_460h_200k_sweep_eval`
 
 Current full-share result interpretation:
 

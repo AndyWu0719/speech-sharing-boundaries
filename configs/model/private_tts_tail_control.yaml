@@ -1,0 +1,6 @@
+defaults:
+  - full_shared_baseline
+  - _self_
+
+name: private_tts_tail_control
+decoder_shared_prefix_layers: 5

@@ -26,6 +26,10 @@ def test_cer_tracks_character_edits() -> None:
     assert compute_cer(["abc"], ["adc"]) == pytest.approx(1.0 / 3.0)
 
 
+def test_cer_matches_huggingface_jiwer_whitespace_semantics() -> None:
+    assert compute_cer(["  abc  "], ["abc"]) == pytest.approx(0.0)
+
+
 def test_mel_l1_respects_sequence_lengths() -> None:
     prediction = torch.tensor(
         [
@@ -114,6 +118,63 @@ def test_waveform_objective_metrics_stay_finite_for_silent_prediction() -> None:
     assert all(math.isfinite(float(summary[key])) for key in ("tts_waveform_pesq", "tts_stoi", "tts_estoi", "tts_mcd"))
 
 
+def test_waveform_objective_metrics_reports_progress(monkeypatch) -> None:
+    progress_updates: list[tuple[int, int]] = []
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._compute_single_waveform_metric_bundle",
+        lambda metric_input: (4.0, 1.0, 1.0, 0.0),
+    )
+
+    waveforms = [torch.sin(torch.linspace(0.0, 12.56, steps=8_000)).unsqueeze(0) for _ in range(3)]
+    summary = compute_waveform_objective_metrics(
+        predicted_waveforms=waveforms,
+        reference_waveforms=waveforms,
+        sample_rate_hz=16_000,
+        num_workers=1,
+        progress_callback=lambda completed, total: progress_updates.append((completed, total)),
+    )
+
+    assert summary["tts_waveform_pesq"] == pytest.approx(4.0)
+    assert progress_updates == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_waveform_objective_metrics_uses_spawn_context_for_parallel_workers(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeExecutor:
+        def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=(), *, max_tasks_per_child=None):
+            del initializer, initargs, max_tasks_per_child
+            captured["max_workers"] = max_workers
+            captured["start_method"] = None if mp_context is None else mp_context.get_start_method()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def map(self, fn, items, chunksize=1):
+            del fn
+            captured["chunksize"] = chunksize
+            for _ in items:
+                yield (4.0, 1.0, 1.0, 0.0)
+
+    monkeypatch.setattr("src.evaluation.tts_metrics.ProcessPoolExecutor", FakeExecutor)
+
+    waveforms = [torch.sin(torch.linspace(0.0, 12.56, steps=8_000)).unsqueeze(0) for _ in range(2)]
+    summary = compute_waveform_objective_metrics(
+        predicted_waveforms=waveforms,
+        reference_waveforms=waveforms,
+        sample_rate_hz=16_000,
+        num_workers=2,
+    )
+
+    assert summary["tts_waveform_pesq"] == pytest.approx(4.0)
+    assert captured["max_workers"] == 2
+    assert captured["start_method"] == "spawn"
+
+
 def test_render_mels_to_waveforms_supports_hifigan_backend(monkeypatch) -> None:
     class FakeVocoder:
         def __call__(self, mel: torch.Tensor) -> torch.Tensor:
@@ -166,6 +227,67 @@ def test_render_mels_to_waveforms_supports_speecht5_hifigan_backend(monkeypatch)
 
     assert len(waveforms) == 1
     assert tuple(waveforms[0].shape) == (1, 512)
+
+
+def test_render_mels_to_waveforms_batches_speecht5_hifigan_backend(monkeypatch) -> None:
+    seen_shapes: list[tuple[int, int, int]] = []
+
+    class FakeVocoder:
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            seen_shapes.append(tuple(mel.shape))
+            return torch.ones(mel.shape[0], 512)
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
+        lambda **kwargs: FakeVocoder(),
+        raising=False,
+    )
+
+    waveforms = render_mels_to_waveforms(
+        [torch.zeros(6, 80), torch.zeros(6, 80)],
+        sample_rate_hz=16_000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="speecht5_tts",
+        waveform_backend_name="speecht5_hifigan",
+    )
+
+    assert len(waveforms) == 2
+    assert all(tuple(waveform.shape) == (1, 512) for waveform in waveforms)
+    assert seen_shapes == [(2, 6, 80)]
+
+
+def test_render_mels_to_waveforms_respects_max_batch_size_for_speecht5_hifigan(monkeypatch) -> None:
+    seen_shapes: list[tuple[int, int, int]] = []
+
+    class FakeVocoder:
+        def __call__(self, mel: torch.Tensor) -> torch.Tensor:
+            seen_shapes.append(tuple(mel.shape))
+            return torch.ones(mel.shape[0], 512)
+
+    monkeypatch.setattr(
+        "src.evaluation.tts_metrics._load_speecht5_hifigan_vocoder",
+        lambda **kwargs: FakeVocoder(),
+        raising=False,
+    )
+
+    waveforms = render_mels_to_waveforms(
+        [torch.zeros(6, 80), torch.zeros(6, 80), torch.zeros(6, 80)],
+        sample_rate_hz=16_000,
+        n_fft=1024,
+        hop_length=256,
+        win_length=1024,
+        n_mels=80,
+        mel_backend_name="speecht5_tts",
+        waveform_backend_name="speecht5_hifigan",
+        max_batch_size=2,
+    )
+
+    assert len(waveforms) == 3
+    assert all(tuple(waveform.shape) == (1, 512) for waveform in waveforms)
+    assert seen_shapes == [(2, 6, 80), (1, 6, 80)]
 
 
 def test_render_mels_to_waveforms_moves_speecht5_hifigan_vocoder_to_requested_device(monkeypatch) -> None:
@@ -298,6 +420,7 @@ def test_summarize_generated_tts_outputs_fast_profile_skips_waveform_objective_m
         device=None,
         speecht5_local_files_only=True,
         speecht5_cache_dir=None,
+        max_batch_size=None,
     ):
         del (
             sample_rate_hz,
@@ -310,6 +433,7 @@ def test_summarize_generated_tts_outputs_fast_profile_skips_waveform_objective_m
             device,
             speecht5_local_files_only,
             speecht5_cache_dir,
+            max_batch_size,
         )
         render_calls.append(len(trimmed_mels))
         return [torch.ones(1, 512) for _ in trimmed_mels]
