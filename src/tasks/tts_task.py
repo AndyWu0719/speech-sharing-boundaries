@@ -1,5 +1,4 @@
 import json
-import math
 from pathlib import Path
 from time import perf_counter
 
@@ -7,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf
 from torch import nn
 
 from src.data.collators import TTSCollator, TTSCollatorOutput, collate_tts_with_metadata
@@ -33,13 +32,14 @@ from src.evaluation.tts_metrics import (
     trim_reference_mels,
     trim_generated_mels,
 )
-from src.models.registry import get_model_spec, model_names_are_compatible
-from src.models.baselines.tts_mel import TTSMelModel
-from src.models.baselines.tts_speecht5_repair import TTSSpeechT5RepairModel
+from src.models.registry import get_model_spec, model_names_are_compatible, resolve_canonical_model_name
 from src.models.baselines.tts_speecht5_external_control import SpeechT5ExternalControlModel
-from src.models.baselines.tts_speecht5_faithful_u3 import TTSSpeechT5FaithfulU3Model
-from src.models.baselines.tts_speecht5_repair_u2 import TTSSpeechT5RepairU2Model
+from src.models.baselines.tts_family_baselines import (
+    FactorizedTTSFamilyBaselineModel,
+    FullSharedTTSFamilyBaselineModel,
+)
 from src.models.baselines.tts_speecht5_warmstart_a1 import TTSSpeechT5WarmstartA1Model
+from src.utils.lr_schedule import compute_learning_rate
 from src.utils.train_progress import TrainProgressReporter
 
 
@@ -103,6 +103,13 @@ class TTSTask:
         self.tokenizer = GraphemeTokenizer()
         self._dataset_cache: dict[tuple[str, str, str | None], LibriTTSDataset] = {}
 
+    def _resolve_split(self, split: object) -> str | list[str]:
+        if isinstance(split, ListConfig):
+            return [str(item) for item in split]
+        if isinstance(split, (list, tuple)):
+            return [str(item) for item in split]
+        return str(split)
+
     def _resolve_speecht5_dataset_contract(self) -> tuple[str, bool, str | None]:
         processor_name_or_path = self.cfg.data.get("speecht5_processor_name_or_path")
         if processor_name_or_path in (None, "", "null"):
@@ -141,9 +148,13 @@ class TTSTask:
         exclude_manifest = None
         if split_override is None and holdout_manifest not in (None, "", "null"):
             exclude_manifest = str(holdout_manifest)
-        split_value = str(split)
+        split_value = self._resolve_split(split)
         dataset_root_value = str(dataset_root)
-        cache_key = (split_value, dataset_root_value, exclude_manifest)
+        cache_key = (
+            json.dumps(split_value) if isinstance(split_value, list) else split_value,
+            dataset_root_value,
+            exclude_manifest,
+        )
         if bool(self.cfg.data.get("reuse_dataset_instance_across_epochs", False)) and cache_key in self._dataset_cache:
             return self._dataset_cache[cache_key]
         speecht5_processor_name_or_path, speecht5_local_files_only, speecht5_cache_dir = (
@@ -175,9 +186,20 @@ class TTSTask:
             self._dataset_cache[cache_key] = dataset
         return dataset
 
-    def _build_dataloader_kwargs(self, *, shuffle: bool, collate_fn, generator: torch.Generator | None = None) -> dict[str, object]:
-        batch_size = int(self.cfg.data.batch_size)
-        num_workers = int(self.cfg.data.num_workers)
+    def _build_dataloader_kwargs(
+        self,
+        *,
+        shuffle: bool,
+        collate_fn,
+        generator: torch.Generator | None = None,
+        batch_size_override: int | None = None,
+        num_workers_override: int | None = None,
+        pin_memory_override: bool | None = None,
+        persistent_workers_override: bool | None = None,
+        prefetch_factor_override: int | None = None,
+    ) -> dict[str, object]:
+        batch_size = int(self.cfg.data.batch_size if batch_size_override is None else batch_size_override)
+        num_workers = int(self.cfg.data.num_workers if num_workers_override is None else num_workers_override)
         if batch_size <= 0:
             raise ValueError(f"TTS data.batch_size must be positive, received {batch_size}")
         if num_workers < 0:
@@ -190,12 +212,16 @@ class TTSTask:
         }
         if generator is not None:
             kwargs["generator"] = generator
-        if "pin_memory" in self.cfg.data:
+        if pin_memory_override is not None:
+            kwargs["pin_memory"] = bool(pin_memory_override)
+        elif "pin_memory" in self.cfg.data:
             kwargs["pin_memory"] = bool(self.cfg.data.get("pin_memory", False))
         if num_workers > 0:
-            if "persistent_workers" in self.cfg.data:
+            if persistent_workers_override is not None:
+                kwargs["persistent_workers"] = bool(persistent_workers_override)
+            elif "persistent_workers" in self.cfg.data:
                 kwargs["persistent_workers"] = bool(self.cfg.data.get("persistent_workers", False))
-            prefetch_factor = self.cfg.data.get("prefetch_factor")
+            prefetch_factor = self.cfg.data.get("prefetch_factor") if prefetch_factor_override is None else prefetch_factor_override
             if prefetch_factor not in (None, "", "null"):
                 resolved_prefetch_factor = int(prefetch_factor)
                 if resolved_prefetch_factor <= 0:
@@ -220,6 +246,16 @@ class TTSTask:
     def build_eval_dataloader(self) -> DataLoader:
         eval_split = self.cfg.data.get("eval_split")
         eval_dataset_root = self.cfg.data.get("eval_dataset_root")
+        eval_batch_size = int(self.cfg.data.get("eval_batch_size", self.cfg.data.batch_size))
+        eval_num_workers = int(self.cfg.data.get("eval_num_workers", self.cfg.data.num_workers))
+        eval_pin_memory_cfg = self.cfg.data.get("eval_pin_memory")
+        eval_persistent_workers_cfg = self.cfg.data.get("eval_persistent_workers")
+        eval_prefetch_factor_cfg = self.cfg.data.get("eval_prefetch_factor")
+        eval_pin_memory = None if eval_pin_memory_cfg in (None, "", "null") else bool(eval_pin_memory_cfg)
+        eval_persistent_workers = (
+            None if eval_persistent_workers_cfg in (None, "", "null") else bool(eval_persistent_workers_cfg)
+        )
+        eval_prefetch_factor = None if eval_prefetch_factor_cfg in (None, "", "null") else int(eval_prefetch_factor_cfg)
         return DataLoader(
             self.build_dataset(
                 split_override=None if eval_split is None else str(eval_split),
@@ -228,53 +264,16 @@ class TTSTask:
             **self._build_dataloader_kwargs(
                 shuffle=False,
                 collate_fn=lambda items: collate_tts_with_metadata(items, self.tokenizer),
+                batch_size_override=eval_batch_size,
+                num_workers_override=eval_num_workers,
+                pin_memory_override=eval_pin_memory,
+                persistent_workers_override=eval_persistent_workers,
+                prefetch_factor_override=eval_prefetch_factor,
             ),
         )
 
     def build_model(self) -> nn.Module:
-        model_name = str(self.cfg.model.name)
-        if model_name == "tts_mel":
-            return TTSMelModel(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                hidden_dim=int(self.cfg.model.hidden_dim),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                num_speakers=int(self.cfg.model.num_speakers),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                use_reference_encoder=bool(self.cfg.model.use_reference_encoder),
-            )
-        if model_name == "tts_speecht5_repair":
-            return TTSSpeechT5RepairModel(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                d_model=int(self.cfg.model.d_model),
-                ffn_dim=int(self.cfg.model.ffn_dim),
-                num_heads=int(self.cfg.model.num_heads),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                decoder_layers=int(self.cfg.model.decoder_layers),
-                num_speakers=int(self.cfg.model.num_speakers),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                max_text_positions=int(self.cfg.model.max_text_positions),
-                max_speech_positions=int(self.cfg.model.max_speech_positions),
-                dropout=float(self.cfg.model.get("dropout", 0.1)),
-            )
-        if model_name == "tts_speecht5_repair_u2":
-            return TTSSpeechT5RepairU2Model(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                d_model=int(self.cfg.model.d_model),
-                ffn_dim=int(self.cfg.model.ffn_dim),
-                num_heads=int(self.cfg.model.num_heads),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                decoder_layers=int(self.cfg.model.decoder_layers),
-                num_speakers=int(self.cfg.model.num_speakers),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                max_text_positions=int(self.cfg.model.max_text_positions),
-                max_speech_positions=int(self.cfg.model.max_speech_positions),
-                reduction_factor=int(self.cfg.model.get("reduction_factor", 2)),
-                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
-                dropout=float(self.cfg.model.get("dropout", 0.1)),
-            )
+        model_name = resolve_canonical_model_name(str(self.cfg.model.name))
         if model_name == "tts_speecht5_external_control":
             return SpeechT5ExternalControlModel(
                 grapheme_tokenizer=self.tokenizer,
@@ -285,38 +284,7 @@ class TTSTask:
                 maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
                 sample_rate_hz=int(self.cfg.data.sample_rate_hz),
             )
-        if model_name == "tts_speecht5_faithful_u3":
-            return TTSSpeechT5FaithfulU3Model(
-                vocab_size=self.tokenizer.vocab_size,
-                n_mels=int(self.cfg.model.n_mels),
-                hidden_size=int(self.cfg.model.hidden_size),
-                encoder_layers=int(self.cfg.model.encoder_layers),
-                decoder_layers=int(self.cfg.model.decoder_layers),
-                encoder_attention_heads=int(self.cfg.model.encoder_attention_heads),
-                decoder_attention_heads=int(self.cfg.model.decoder_attention_heads),
-                encoder_ffn_dim=int(self.cfg.model.encoder_ffn_dim),
-                decoder_ffn_dim=int(self.cfg.model.decoder_ffn_dim),
-                speaker_embedding_dim=int(self.cfg.model.speaker_embedding_dim),
-                max_text_positions=int(self.cfg.model.max_text_positions),
-                max_speech_positions=int(self.cfg.model.max_speech_positions),
-                reduction_factor=int(self.cfg.model.reduction_factor),
-                speech_decoder_prenet_layers=int(self.cfg.model.get("speech_decoder_prenet_layers", 2)),
-                speech_decoder_prenet_units=int(self.cfg.model.get("speech_decoder_prenet_units", 256)),
-                speech_decoder_postnet_layers=int(self.cfg.model.get("speech_decoder_postnet_layers", 5)),
-                speech_decoder_postnet_units=int(self.cfg.model.get("speech_decoder_postnet_units", 256)),
-                speech_decoder_prenet_dropout=float(self.cfg.model.get("speech_decoder_prenet_dropout", 0.5)),
-                positional_dropout=float(self.cfg.model.get("positional_dropout", 0.1)),
-                stop_threshold=float(self.cfg.model.get("stop_threshold", 0.5)),
-                minlenratio=float(self.cfg.model.get("minlenratio", 0.0)),
-                maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
-                use_guided_attention_loss=bool(self.cfg.model.get("use_guided_attention_loss", True)),
-                guided_attention_loss_num_heads=int(self.cfg.model.get("guided_attention_loss_num_heads", 2)),
-                guided_attention_loss_sigma=float(self.cfg.model.get("guided_attention_loss_sigma", 0.4)),
-                guided_attention_loss_scale=float(self.cfg.model.get("guided_attention_loss_scale", 10.0)),
-                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
-                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
-            )
-        if model_name in {"tts_speecht5_warmstart_a1", "tts_speecht5_warmstart_u4a"}:
+        if model_name == "tts_speecht5_warmstart_a1":
             return TTSSpeechT5WarmstartA1Model(
                 pretrained_model_name_or_path=str(self.cfg.model.pretrained_model_name_or_path),
                 processor_name_or_path=str(self.cfg.model.processor_name_or_path),
@@ -334,7 +302,61 @@ class TTSTask:
                 maxlenratio=float(self.cfg.model.get("maxlenratio", 20.0)),
                 max_speech_positions=int(self.cfg.model.max_speech_positions),
             )
-        raise ValueError(f"Unsupported TTS model: {model_name}")
+        if model_name == "full_shared_tts_family_baseline":
+            return FullSharedTTSFamilyBaselineModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=str(self.cfg.model.official_base_converted_dir),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
+                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if self.cfg.model.get("cache_dir") in (None, "", "null") else str(self.cfg.model.cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+            )
+        if model_name == "factorized_tts_family_baseline":
+            return FactorizedTTSFamilyBaselineModel(
+                asr_pretrained_model_name_or_path=str(self.cfg.model.asr_pretrained_model_name_or_path),
+                asr_processor_name_or_path=str(self.cfg.model.asr_processor_name_or_path),
+                tts_pretrained_model_name_or_path=str(self.cfg.model.tts_pretrained_model_name_or_path),
+                tts_processor_name_or_path=str(self.cfg.model.tts_processor_name_or_path),
+                official_base_repo_id=str(self.cfg.model.official_base_repo_id),
+                official_base_checkpoint_file=str(self.cfg.model.official_base_checkpoint_file),
+                official_base_converted_dir=str(self.cfg.model.official_base_converted_dir),
+                sample_rate_hz=int(self.cfg.data.sample_rate_hz),
+                tts_num_speakers=int(self.cfg.model.tts_num_speakers),
+                tts_speaker_embedding_dim=int(self.cfg.model.tts_speaker_embedding_dim),
+                speaker_embedding_backend=str(self.cfg.model.speaker_embedding_backend),
+                freeze_backbone=bool(self.cfg.model.freeze_backbone),
+                trainable_modules=tuple(str(item) for item in self.cfg.model.trainable_modules),
+                future_unfreeze_modules=tuple(str(item) for item in self.cfg.model.future_unfreeze_modules),
+                local_files_only=bool(self.cfg.model.local_files_only),
+                cache_dir=None if self.cfg.model.get("cache_dir") in (None, "", "null") else str(self.cfg.model.cache_dir),
+                asr_max_generation_length=int(self.cfg.model.asr_max_generation_length),
+                tts_stop_threshold=float(self.cfg.model.tts_stop_threshold),
+                tts_minlenratio=float(self.cfg.model.tts_minlenratio),
+                tts_maxlenratio=float(self.cfg.model.tts_maxlenratio),
+                tts_max_speech_positions=int(self.cfg.model.tts_max_speech_positions),
+                decoder_shared_prefix_layers=int(self.cfg.model.decoder_shared_prefix_layers),
+            )
+        raise ValueError(
+            "Unsupported TTS model: "
+            f"{model_name}. Active TTS surface supports "
+            "{'tts_speecht5_external_control', 'tts_speecht5_warmstart_a1', "
+            "'full_shared_tts_family_baseline', 'factorized_tts_family_baseline'}."
+        )
 
     def _build_model_forward_kwargs(self, *, model: nn.Module, batch) -> dict[str, object]:
         model_kwargs: dict[str, object] = {
@@ -484,7 +506,7 @@ class TTSTask:
         if batch_frames > int(model_max_speech_positions):
             raise ValueError(
                 f"TTS batch mel length {batch_frames} exceeds model.max_speech_positions={model_max_speech_positions}. "
-                "Increase the repaired TTS frame budget or lower data.max_mel_frames before launching training."
+                "Increase the TTS frame budget or lower data.max_mel_frames before launching training."
             )
 
     def _maybe_save_checkpoint(
@@ -523,24 +545,17 @@ class TTSTask:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         return int(checkpoint.get("completed_steps", 0))
 
-    def _learning_rate_for_step(self, step_in_run: int, total_steps: int) -> float:
+    def _learning_rate_for_step(self, step_in_run: int, total_steps: int, *, completed_steps_before_run: int = 0) -> float:
         base_learning_rate = float(self.cfg.trainer.get("learning_rate", 1.0e-3))
-        schedule_name = str(self.cfg.trainer.get("lr_scheduler", "constant"))
-        warmup_steps = max(int(self.cfg.trainer.get("warmup_steps", 0)), 0)
-        min_learning_rate = float(self.cfg.trainer.get("min_learning_rate", base_learning_rate))
-        if schedule_name == "constant":
-            return base_learning_rate
-        if schedule_name != "linear_warmup_cosine_decay":
-            raise ValueError(f"Unsupported TTS lr_scheduler: {schedule_name}")
-
-        bounded_step = max(int(step_in_run), 0)
-        if warmup_steps > 0 and bounded_step <= warmup_steps:
-            return base_learning_rate * float(bounded_step) / float(warmup_steps)
-
-        decay_steps = max(int(total_steps) - warmup_steps, 1)
-        decay_progress = min(max(bounded_step - warmup_steps, 0) / decay_steps, 1.0)
-        cosine_scale = 0.5 * (1.0 + math.cos(math.pi * decay_progress))
-        return min_learning_rate + (base_learning_rate - min_learning_rate) * cosine_scale
+        return compute_learning_rate(
+            schedule_name=str(self.cfg.trainer.get("lr_scheduler", "constant")),
+            step_in_run=step_in_run,
+            total_steps=total_steps,
+            completed_steps_before_run=completed_steps_before_run,
+            base_learning_rate=base_learning_rate,
+            warmup_steps=int(self.cfg.trainer.get("warmup_steps", 0)),
+            min_learning_rate=float(self.cfg.trainer.get("min_learning_rate", base_learning_rate)),
+        )
 
     def _set_optimizer_learning_rate(self, optimizer: AdamW, learning_rate: float) -> None:
         for param_group in optimizer.param_groups:
@@ -558,7 +573,10 @@ class TTSTask:
             weight_decay=float(self.cfg.trainer.get("weight_decay", 0.0)),
         )
         resumed_steps = self._maybe_load_checkpoint(model, optimizer, device)
-        self._set_optimizer_learning_rate(optimizer, self._learning_rate_for_step(0, max_steps))
+        self._set_optimizer_learning_rate(
+            optimizer,
+            self._learning_rate_for_step(0, max_steps, completed_steps_before_run=resumed_steps),
+        )
         reporter = TrainProgressReporter(
             task_name=str(self.cfg.task.name),
             max_steps=max_steps,
@@ -587,7 +605,11 @@ class TTSTask:
                 if completed_steps >= target_step:
                     break
                 step_in_run = completed_steps - resumed_steps + 1
-                current_learning_rate = self._learning_rate_for_step(step_in_run, max_steps)
+                current_learning_rate = self._learning_rate_for_step(
+                    step_in_run,
+                    max_steps,
+                    completed_steps_before_run=resumed_steps,
+                )
                 self._set_optimizer_learning_rate(optimizer, current_learning_rate)
                 completed_steps += 1
                 batch = _move_tts_batch(batch, device)
@@ -680,6 +702,11 @@ def _resolve_tts_eval_profile(cfg: DictConfig) -> str:
 def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     device = _resolve_device()
     checkpoint_path = resolve_tts_checkpoint_path(cfg)
+    if bool(cfg.experiment.get("dry_run", False)):
+        return {
+            "status": "dry_run",
+            "checkpoint_path": "" if checkpoint_path is None else str(checkpoint_path),
+        }
     if checkpoint_path is not None:
         task, model, checkpoint = load_tts_checkpoint(cfg, device=device)
     elif get_model_spec(str(cfg.model.name)).supports_checkpointless_evaluate:
@@ -697,6 +724,7 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
     eval_profile = _resolve_tts_eval_profile(cfg)
     eval_progress_every_n_batches = int(cfg.experiment.get("eval_progress_every_n_batches", 0))
     eval_summary_path = cfg.experiment.get("eval_summary_path")
+    _, speecht5_local_files_only, speecht5_cache_dir = task._resolve_speecht5_dataset_contract()
     if eval_progress_every_n_batches < 0:
         raise ValueError(
             f"experiment.eval_progress_every_n_batches must be non-negative, received {eval_progress_every_n_batches}"
@@ -784,6 +812,8 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         waveform_backend_name=waveform_backend_name,
         limit=artifact_limit,
         device=device,
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
     _persist_running_eval_summary("saving_artifacts", stage_event="done", tts_artifact_count=float(artifact_count))
 
@@ -801,6 +831,13 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
             mel_backend_name=mel_backend_name,
             waveform_backend_name=waveform_backend_name,
             device=device,
+            max_batch_size=(
+                None
+                if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+                else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+            ),
+            speecht5_local_files_only=speecht5_local_files_only,
+            speecht5_cache_dir=speecht5_cache_dir,
         )
         prepared_reference_waveforms_for_metrics = prepare_reference_waveforms_for_objective_metrics(
             reference_waveforms=reference_waveforms,
@@ -840,7 +877,20 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         reference_waveforms=reference_waveforms,
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
         device=device,
+        asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
+        waveform_metric_workers=(
+            None
+            if cfg.experiment.get("tts_waveform_metric_workers") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_metric_workers"))
+        ),
+        waveform_render_batch_size=(
+            None
+            if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+        ),
         progress_callback=_build_summary_progress_callback("teacher_forced"),
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
     generated_summary = summarize_generated_tts_outputs(
         predicted_mels=all_trimmed_mels,
@@ -858,7 +908,20 @@ def run_tts_evaluation(cfg: DictConfig) -> dict[str, float | str]:
         reference_waveforms=reference_waveforms,
         prepared_reference_waveforms_for_metrics=prepared_reference_waveforms_for_metrics,
         device=device,
+        asr_batch_size=int(cfg.experiment.get("tts_intelligibility_batch_size", 8)),
+        waveform_metric_workers=(
+            None
+            if cfg.experiment.get("tts_waveform_metric_workers") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_metric_workers"))
+        ),
+        waveform_render_batch_size=(
+            None
+            if cfg.experiment.get("tts_waveform_render_batch_size") in (None, "", "null")
+            else int(cfg.experiment.get("tts_waveform_render_batch_size"))
+        ),
         progress_callback=_build_summary_progress_callback("free_running"),
+        speecht5_local_files_only=speecht5_local_files_only,
+        speecht5_cache_dir=speecht5_cache_dir,
     )
 
     summary: dict[str, float | str] = {

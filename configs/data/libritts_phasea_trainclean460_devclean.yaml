@@ -1,0 +1,34 @@
+dataset_name: libritts_phasea_trainclean460_devclean
+dataset_root: /data0/determined/users/andywu/data/raw/LibriTTS_R/train
+eval_dataset_root: /data0/determined/users/andywu/data/raw/LibriTTS_R/dev
+split:
+  - train-clean-100
+  - train-clean-360
+eval_split: dev-clean
+secondary_eval_split: eval-heldout
+holdout_manifest: /data0/determined/users/andywu/workplace/data/manifests/libritts_train_clean_100_phasea_holdout.tsv
+sample_rate_hz: 16000
+batch_size: 4
+eval_batch_size: 8
+num_workers: 4
+eval_num_workers: 0
+pin_memory: true
+persistent_workers: true
+eval_persistent_workers: false
+prefetch_factor: 4
+n_fft: 1024
+hop_length: 256
+win_length: 1024
+n_mels: 80
+mel_backend: speecht5_tts
+speecht5_processor_name_or_path: microsoft/speecht5_tts
+speecht5_local_files_only: true
+speecht5_cache_dir: null
+index_cache_dir: /data0/determined/users/andywu/workplace/artifacts/dataset_indexes/libritts
+mel_cache_dir: /data0/determined/users/andywu/workplace/artifacts/mel_cache/speecht5_tts/LibriTTS_R
+speaker_embedding_cache_dir: /data0/determined/users/andywu/workplace/artifacts/speaker_embeddings/wavlm_base_plus_sv/LibriTTS_R
+max_mel_frames: 2560
+overlength_policy: filter
+reference_mode: same_speaker_audio
+holdout_protocol: speaker_preserving_utterance_holdout
+speaker_id_mode: stable_corpus_id

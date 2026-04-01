@@ -9,6 +9,7 @@ asr:
   eval_split: dev-clean
   sample_rate_hz: 16000
   batch_size: 4
+  eval_batch_size: 16
   num_workers: 4
   index_cache_dir: /data0/determined/users/andywu/workplace/artifacts/dataset_indexes/librispeech
   max_speakers: null
@@ -29,6 +30,7 @@ tts:
   holdout_manifest: /data0/determined/users/andywu/workplace/data/manifests/libritts_train_clean_100_phasea_holdout.tsv
   sample_rate_hz: 16000
   batch_size: 4
+  eval_batch_size: 8
   num_workers: 4
   pin_memory: true
   persistent_workers: true

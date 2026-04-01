@@ -5,6 +5,7 @@ from functools import lru_cache
 
 import torch
 from torch import nn
+import torch.nn.functional as F
 
 from src.models.baselines.tts_speecht5_common import prepare_speecht5_spectrogram_labels
 
@@ -131,7 +132,14 @@ class TTSSpeechT5WarmstartA1Model(nn.Module):
             "attention_mask": encoded["attention_mask"].to(device),
         }
 
-    def _speaker_embeddings(self, speaker_id: torch.Tensor) -> torch.Tensor:
+    def _speaker_embeddings(
+        self,
+        *,
+        speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if speaker_embedding is not None:
+            return self.speaker_embedding_projection(F.normalize(speaker_embedding, dim=-1))
         return self.speaker_embedding_projection(self.speaker_embedding(speaker_id))
 
     def _resolve_generate_length_controls(self, *, text_sequence_length: int, max_frames: int | None) -> tuple[int, float, float]:
@@ -154,6 +162,7 @@ class TTSSpeechT5WarmstartA1Model(nn.Module):
         text_lens: torch.Tensor,
         mel_lens: torch.Tensor | None,
         speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
         texts: list[str] | None = None,
         ref_audio: torch.Tensor | None = None,
         ref_audio_lens: torch.Tensor | None = None,
@@ -171,7 +180,10 @@ class TTSSpeechT5WarmstartA1Model(nn.Module):
         outputs = self.model(
             input_ids=encoded["input_ids"],
             attention_mask=encoded["attention_mask"],
-            speaker_embeddings=self._speaker_embeddings(speaker_id),
+            speaker_embeddings=self._speaker_embeddings(
+                speaker_id=speaker_id,
+                speaker_embedding=speaker_embedding,
+            ),
             labels=prepare_speecht5_spectrogram_labels(
                 mel,
                 mel_lens,
@@ -190,6 +202,7 @@ class TTSSpeechT5WarmstartA1Model(nn.Module):
         text_tokens: torch.Tensor,
         text_lens: torch.Tensor,
         speaker_id: torch.Tensor,
+        speaker_embedding: torch.Tensor | None = None,
         texts: list[str] | None = None,
         ref_audio: torch.Tensor | None = None,
         ref_audio_lens: torch.Tensor | None = None,
@@ -208,7 +221,10 @@ class TTSSpeechT5WarmstartA1Model(nn.Module):
         spectrograms, lengths = self.model.generate(
             encoded["input_ids"],
             attention_mask=encoded["attention_mask"],
-            speaker_embeddings=self._speaker_embeddings(speaker_id),
+            speaker_embeddings=self._speaker_embeddings(
+                speaker_id=speaker_id,
+                speaker_embedding=speaker_embedding,
+            ),
             threshold=self.stop_threshold,
             minlenratio=effective_minlenratio,
             maxlenratio=effective_maxlenratio,

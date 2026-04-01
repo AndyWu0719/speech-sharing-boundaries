@@ -1,0 +1,7 @@
+defaults:
+  - full_shared_baseline
+  - _self_
+
+name: shared_trunk_baseline
+encoder_private_prefix_layers: 1
+decoder_shared_prefix_layers: 5

@@ -1,8 +1,0 @@
-name: unified_stronger_joint
-dry_run: false
-multitask_sampling: alternating
-checkpoint_path: null
-resume_from_checkpoint: false
-eval_batches: 0
-probe_batches: 0
-asr_beam_size: 4

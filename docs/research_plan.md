@@ -2,128 +2,165 @@
 
 ## Objective
 
-Phase A establishes usable single-task anchors and a pretrained-compatible TTS baseline before unified comparison resumes. Phase B compares sharing structures only after one unified row clears held-out ASR and TTS readouts in the same recipe family. The canonical Phase B family already exists in code and config, but it is intentionally deferred until the active `tts_only` baseline is credible enough to support a fair unified study on a pretrained-compatible chassis.
+This repository studies unified ASR/TTS under a sharing-boundary hypothesis:
 
-Current checkpoint summary:
+- linguistic and content information should be shared
+- acoustic and speaker-dependent information should remain private or be injected only where needed
 
-- ASR anchor passed the first viable platform gate
-- `asr_ctc` remains the small/fast ASR regression guard
-- `asr_speecht5_warmstart_a1` is now scaffolded as the pretrained-compatible ASR anchor for the next unified phase
-- legacy `unified_shared_trunk` is viable on ASR
-- external SpeechT5 control validates the TTS eval stack and shows non-floor free-running intelligibility
-- U2 showed teacher-forced learning but failed free-running with severe over-generation
-- U3 scratch SpeechT5-faithful repair is a no-go and is preserved as historical evidence
-- A1-TTS warm-start `tts_only` is now the active TTS baseline
-- canonical Phase B comparison is therefore deferred until the A1-TTS pretrained-compatible chassis is reused on the unified side
+The current project state is no longer exploratory bootstrap. The first full-share baseline has already been validated end to end. The next phase is a matched factorized comparison built on the same data, logging, checkpoint, and evaluation surface.
 
-See also:
+## Current Baseline Status
 
-- [phasea_u0_stage_summary.md](legacy/phasea_u0_stage_summary.md)
-- [phasea_u0_tts_failure_analysis.md](legacy/phasea_u0_tts_failure_analysis.md)
+### Completed full-share milestone
 
-## Active Sequence
+The current unified baseline is:
 
-### Phase A0: Task Anchors
+- `task=full_shared_baseline`
+- `model=full_shared_baseline`
 
-- ASR anchor: LibriSpeech `train-clean-100` -> `dev-clean`
-- TTS anchor: LibriTTS `train-clean-100` -> speaker-preserving utterance holdout
-- Role: validate data, trainer, checkpoint, and eval paths for each task independently
+It has already completed the clean-only 100k training and dev-clean staged evaluation protocol.
 
-### Phase A0.25: Pretrained-Compatible ASR Anchor
+Current full-share conclusions:
 
-- regression guard row: `task=asr_only`, `model=asr_ctc`
-- pretrained-compatible anchor-prep row: `task=asr_only`, `model=asr_speecht5_warmstart_a1`
-- role:
-  - keep `asr_ctc` as the small/fast guardrail
-  - prepare an official SpeechT5-family ASR anchor so the next unified phase does not inherit a backbone-family mismatch against A1-TTS
+- full-share is viable on this SpeechT5-style chassis
+- ASR is stable and strong across the full run
+- teacher-forced TTS is stable and strong
+- free-running TTS succeeds in the mid-to-late training window
+- the best balanced checkpoint is `step70000`
+- the best ASR checkpoint is `step100000`
 
-### Phase A0.5: TTS Repair Evidence And Pretrained Baseline
+Canonical references:
 
-- external control row: `task=tts_only`, `model=tts_speecht5_external_control`
-- active TTS baseline row: `task=tts_only`, `model=tts_speecht5_warmstart_a1`
-- preserved evidence rows:
-  - `task=tts_only`, `model=tts_speecht5_repair_u2`
-  - `task=tts_only`, `model=tts_speecht5_faithful_u3`
-- role:
-  - validate that the eval stack can measure real free-running intelligibility
-  - establish a usable pretrained-compatible TTS baseline before resuming unified work
-- current read:
-  - external control succeeds on the eval stack
-  - U2 still fails free-running intelligibility through severe over-generation
-  - U3 is a scratch no-go, not the current mainline
-  - A1-TTS is the validated active TTS baseline
-  - TTS eval acceleration stage 1 is ready for staged checkpoint monitoring
+- code freeze: `fb3304f`
+- eval-complete line: `54400f4`
+- summary report:
+  [docs/reports/2026-03-23-u3-full-share-clean100k-devclean-summary.md](reports/2026-03-23-u3-full-share-clean100k-devclean-summary.md)
 
-### Phase A1: Unified Resume On A Pretrained-Compatible Chassis
+### Current retained baselines
 
-- Unified baseline row: legacy `unified_shared_trunk`
-- Goal: reconfirm ASR-only if needed, then resume unified only after the A1-TTS baseline is stable enough to support a fair sharing-boundary study
-- Runtime: GPUs `2,3`
-- Logging: W&B by default
+Single-task retained surfaces:
 
-### Phase B: Sharing-Boundary Ablation
+- ASR anchor:
+  - `task=asr_only`
+  - `model=asr_speecht5_warmstart_a1`
+- TTS warm-start anchor:
+  - `task=tts_only`
+  - `model=tts_speecht5_warmstart_a1`
+- TTS external control:
+  - `task=tts_only`
+  - `model=tts_speecht5_external_control`
 
-- Canonical task/model pairs:
-  - `task=unified_full_share`, `model=unified_full_share_300m`
-  - `task=unified_shared_trunk`, `model=unified_shared_trunk_300m`
-  - `task=unified_factorized_content_only`, `model=unified_factorized_content_only_300m`
-- Canonical hypothesis row: `unified_factorized_content_only`
-- Legacy exploratory row retained for compatibility only: `unified_factorized`
-- Requirement: same data leaves, same trainer schedule, same readout steps, same runtime policy, and closely matched capacity
-- Goal: test whether selective content sharing is better than weaker or stronger sharing under the same recipe
-- Canonical family: SpeechT5-like continuous encoder-decoder at roughly `300M` parameters, excluding the frozen vocoder
+Unified retained surface:
 
-## Active Phase A Gates
+- full-share:
+  - `task=full_shared_baseline`
+  - `model=full_shared_baseline`
 
-### ASR
+## Current Research Question
 
-- greedy non-empty hypothesis rate `>= 0.95`
-- beam non-empty hypothesis rate `>= 0.99`
-- blank argmax rate `<= 0.80`
-- beam WER `<= 0.50`
-- beam CER `<= 0.25`
-- saved decode samples required
+The next question is no longer “can full-share work at all?” That has been answered.
 
-### TTS
+The next question is:
 
-- finite-output rate `= 1.00`
-- non-silent rate `>= 0.98`
-- collapsed-output rate `<= 0.05`
-- duration ratio median in `[0.80, 1.25]`
-- text-only synthesis required
-- saved wav plus spectrogram panel required
+- compared under a matched recipe, does factorized sharing preserve or improve ASR and TTS relative to the full-share baseline?
+- does sharing hurt the single-task routes when they are trained on the same architecture family?
 
-### Unified Promotion Gate
+That means the next phase must compare:
 
-- one unified checkpoint family must satisfy the held-out ASR and TTS gates above
-- ablations do not begin until one unified row is already usable on both tasks
-- ASR-only and TTS-only rows are anchors, not evidence for the unified sharing claim
+1. matched single-task controls
+2. full-share unified
+3. factorized unified
 
-## Active Phase A Engineering Surface
+under the same data and evaluation surface.
 
-- `asr_only`
-- active pretrained-compatible ASR prep `asr_speecht5_warmstart_a1`
-- `tts_only` anchor `tts_mel`
-- eval-only external SpeechT5 control
-- active warm-start A1-TTS `tts_only`
-- preserved evidence rows U2 and U3
-- legacy `unified_shared_trunk` retained as a frozen U0 engineering reference, not the current launch target
+## Required Comparison Protocol
 
-## Implemented Canonical Comparison Surface
+### Data
 
-- `unified_full_share` with `unified_full_share_300m`
-- `unified_shared_trunk` with `unified_shared_trunk_300m`
-- `unified_factorized_content_only` with `unified_factorized_content_only_300m`
-- `unified_factorized_content_only` is the current canonical hypothesis row
-- legacy small unified rows remain for compatibility, reproducibility, and exploratory reference
-- the main mechanism table for the current research question is the canonical family, not the old toy-scale family
-- but that table remains blocked until the A1-TTS pretrained-compatible TTS baseline is ready to be reused on the unified side
+Train on pure clean splits only:
 
-## Deferred Until After The Canonical Three-Row Comparison
+- ASR train: LibriSpeech `train-clean-100 + train-clean-360`
+- TTS train: LibriTTS `train-clean-100 + train-clean-360`
 
-- `private_tts_tail_control`
-- `grl_scale`
-- injection position
-- acoustic latent size
-- staged/ramped factorized training
-- external GPA-style comparison
+Primary evaluation:
+
+- ASR eval: LibriSpeech `dev-clean`
+- TTS eval: LibriTTS `dev-clean`
+
+Secondary diagnosis:
+
+- `speaker-preserving holdout`
+
+### Runtime
+
+Default official workflow:
+
+- GPUs `2,3`
+- Hydra composition only
+- W&B online by default
+
+### Logging and checkpoints
+
+For major unified runs:
+
+- local progress logs required
+- W&B config and metrics required
+- periodic readout checkpoints required
+- final checkpoint required
+
+### Evaluation contract
+
+For unified checkpoints, report both ASR and TTS from the same checkpoint family:
+
+- ASR:
+  - seq2seq loss
+  - greedy and beam WER/CER
+  - non-empty decode rates
+- TTS:
+  - teacher-forced intelligibility
+  - free-running intelligibility
+  - mel L1
+  - mel SSIM
+  - duration ratio
+  - collapsed-output rate
+
+## Next Phase: Matched Factorized Study
+
+The next implementation phase is a matched factorized counterpart to `full_shared_baseline`, not a new unrelated architecture.
+
+Non-negotiable matching constraints:
+
+- same SpeechT5 family
+- same official-base initialization family
+- same clean-only train splits
+- same dev-clean evaluation surface
+- same W&B and local logging behavior
+- same cache and prep acceleration surface
+- same checkpoint/readout policy
+
+Only the sharing boundary should change.
+
+## Matched Single-Task Controls
+
+The current single-task anchors remain useful historical references, but the next comparison should add matched controls aligned to the unified family.
+
+Required next controls:
+
+- matched ASR-only on the current full-share/factorized family
+- matched TTS-only on the current full-share/factorized family
+
+These controls are needed to answer:
+
+- whether unified sharing hurts the same architecture when trained jointly
+- whether factorization reduces that harm
+
+## Exit Criteria For This Phase
+
+This full-share phase is considered complete when:
+
+- the code baseline is frozen
+- the staged eval is complete
+- the best full-share checkpoints are identified
+- the next factorized phase has a clean matched protocol
+
+Those conditions are now satisfied.

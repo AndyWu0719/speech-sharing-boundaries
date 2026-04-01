@@ -1,6 +1,0 @@
-name: unified_full_share
-hidden_dim: 64
-encoder_layers: 1
-num_speakers: 512
-speaker_embedding_dim: 16
-tts_condition_injection: decoder_input

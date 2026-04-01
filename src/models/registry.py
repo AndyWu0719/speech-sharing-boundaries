@@ -10,22 +10,20 @@ class ModelSpec:
 
 
 MODEL_SPECS = {
-    "asr_ctc": ModelSpec("asr_ctc", "asr_only", "Speech encoder + content stack + CTC head."),
     "asr_speecht5_warmstart_a1": ModelSpec(
         "asr_speecht5_warmstart_a1",
         "asr_only",
         "A1 warm-start SpeechT5 ASR anchor with official processor semantics and freeze-first fine-tuning.",
     ),
-    "tts_mel": ModelSpec("tts_mel", "tts_only", "Text-to-mel decoder scaffold."),
-    "tts_speecht5_repair": ModelSpec(
-        "tts_speecht5_repair",
-        "tts_only",
-        "U1 TTS repair baseline with SpeechT5-style transformer text-to-mel decoding.",
+    "full_shared_asr_family_baseline": ModelSpec(
+        "full_shared_asr_family_baseline",
+        "asr_only",
+        "Dedicated ASR family anchor that preserves the full-shared unified variant's active ASR route without instantiating the TTS branch.",
     ),
-    "tts_speecht5_repair_u2": ModelSpec(
-        "tts_speecht5_repair_u2",
-        "tts_only",
-        "U2 TTS repair baseline with stop-token-controlled AR decoding and reduction-factor generation.",
+    "factorized_asr_family_baseline": ModelSpec(
+        "factorized_asr_family_baseline",
+        "asr_only",
+        "Dedicated ASR family anchor that preserves the factorized unified variant's active ASR route without instantiating the TTS branch.",
     ),
     "tts_speecht5_external_control": ModelSpec(
         "tts_speecht5_external_control",
@@ -33,60 +31,49 @@ MODEL_SPECS = {
         "Frozen external Hugging Face SpeechT5 control baseline with continuous speaker embeddings.",
         supports_checkpointless_evaluate=True,
     ),
-    "tts_speecht5_faithful_u3": ModelSpec(
-        "tts_speecht5_faithful_u3",
-        "tts_only",
-        "U3 small SpeechT5-faithful TTS row with guided attention and continuous speaker conditioning.",
-    ),
     "tts_speecht5_warmstart_a1": ModelSpec(
         "tts_speecht5_warmstart_a1",
         "tts_only",
         "A1 warm-start SpeechT5 TTS anchor with official processor semantics and freeze-first fine-tuning.",
         supports_checkpointless_evaluate=True,
     ),
-    "tts_speecht5_warmstart_u4a": ModelSpec(
-        "tts_speecht5_warmstart_u4a",
+    "full_shared_tts_family_baseline": ModelSpec(
+        "full_shared_tts_family_baseline",
         "tts_only",
-        "Deprecated legacy alias for the active A1 warm-start SpeechT5 TTS anchor.",
-        supports_checkpointless_evaluate=True,
+        "Dedicated TTS family anchor that preserves the full-shared unified variant's active TTS route without instantiating the ASR branch.",
     ),
-    "unified_full_share": ModelSpec("unified_full_share", "unified", "Single shared latent/state."),
-    "unified_full_share_300m": ModelSpec(
-        "unified_full_share_300m",
-        "unified",
-        "Canonical 300M full-share SpeechT5-style row.",
+    "factorized_tts_family_baseline": ModelSpec(
+        "factorized_tts_family_baseline",
+        "tts_only",
+        "Dedicated TTS family anchor that preserves the factorized unified variant's active TTS route without instantiating the ASR branch.",
     ),
-    "unified_shared_trunk": ModelSpec("unified_shared_trunk", "unified", "Shared middle trunk with task-specific endpoints."),
-    "unified_shared_trunk_300m": ModelSpec(
-        "unified_shared_trunk_300m",
-        "unified",
-        "Canonical 300M shared-trunk SpeechT5-style row.",
-    ),
-    "unified_factorized": ModelSpec("unified_factorized", "unified", "Factorized content/acoustic sharing."),
-    "unified_factorized_content_only_300m": ModelSpec(
-        "unified_factorized_content_only_300m",
-        "unified",
-        "Canonical 300M structural factorization row without auxiliary disentanglement losses.",
-    ),
-    "unified_speecht5_u1_factorized": ModelSpec(
-        "unified_speecht5_u1_factorized",
-        "unified",
-        "Canonical pretrained-compatible SpeechT5 U1 factorized row with anchor-aligned ASR and TTS routes.",
-    ),
-    "unified_speecht5_u_full": ModelSpec(
-        "unified_speecht5_u_full",
-        "unified",
-        "SpeechT5-style full-share unified baseline with one shared central encoder-decoder backbone and task-private pre/post nets.",
-    ),
-    "unified_speecht5_u3_full_share": ModelSpec(
-        "unified_speecht5_u3_full_share",
+    "full_shared_baseline": ModelSpec(
+        "full_shared_baseline",
         "unified",
         "Faithful SpeechT5-style full-share unified baseline with official-base initialization for all alignable shared and task-private modules.",
     ),
+    "shared_trunk_baseline": ModelSpec(
+        "shared_trunk_baseline",
+        "unified",
+        "Matched shared-trunk unified baseline with private encoder edge blocks, private decoder tails, and a shared middle semantic stack.",
+    ),
+    "private_tts_tail_control": ModelSpec(
+        "private_tts_tail_control",
+        "unified",
+        "Control unified row that keeps the full-shared backbone while giving only TTS a factorized-sized private decoder tail.",
+    ),
+    "factorized_baseline": ModelSpec(
+        "factorized_baseline",
+        "unified",
+        "Matched factorized unified baseline that preserves the active full-shared stack while changing only the decoder sharing boundary.",
+    ),
 }
 
+
 MODEL_NAME_ALIASES = {
-    "tts_speecht5_warmstart_u4a": "tts_speecht5_warmstart_a1",
+    "asr_speecht5_warmstart": "asr_speecht5_warmstart_a1",
+    "tts_speecht5_warmstart": "tts_speecht5_warmstart_a1",
+    "unified_speecht5_u3_full_share": "full_shared_baseline",
 }
 
 
@@ -99,4 +86,4 @@ def model_names_are_compatible(requested_model_name: str, checkpoint_model_name:
 
 
 def get_model_spec(model_name: str) -> ModelSpec:
-    return MODEL_SPECS[model_name]
+    return MODEL_SPECS[resolve_canonical_model_name(model_name)]

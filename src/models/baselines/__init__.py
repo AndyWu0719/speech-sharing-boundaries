@@ -1,1 +1,1 @@
-"""Baseline model namespace reserved for later phases."""
+"""Baseline model namespace."""

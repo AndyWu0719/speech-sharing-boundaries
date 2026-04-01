@@ -10,47 +10,47 @@ class TaskSpec:
 
 
 TASK_SPECS = {
-    "asr_only": TaskSpec("asr_only", "train", "ASR-only CTC baseline.", "asr_only"),
-    "tts_only": TaskSpec("tts_only", "train", "TTS-only text-to-mel baseline.", "tts_only"),
-    "unified_full_share": TaskSpec("unified_full_share", "train", "Unified model with full sharing.", "unified_full_share"),
-    "unified_shared_trunk": TaskSpec(
-        "unified_shared_trunk",
-        "train",
-        "Unified model with shared trunk.",
-        "unified_shared_trunk",
-    ),
-    "unified_factorized": TaskSpec(
-        "unified_factorized",
-        "train",
-        "Unified model with factorized sharing.",
-        "unified_factorized",
-    ),
-    "unified_factorized_content_only": TaskSpec(
-        "unified_factorized_content_only",
-        "train",
-        "Canonical unified model with structural content/acoustic factorization only.",
-        "unified_factorized_content_only",
-    ),
-    "unified_speecht5_u1_factorized": TaskSpec(
-        "unified_speecht5_u1_factorized",
-        "train",
-        "Pretrained-compatible unified SpeechT5 factorized row with anchor-aligned ASR and TTS routes.",
-        "unified_speecht5_u1_factorized",
-    ),
-    "unified_speecht5_u3_full_share": TaskSpec(
-        "unified_speecht5_u3_full_share",
+    "asr_only": TaskSpec("asr_only", "train", "SpeechT5 ASR single-task anchor.", "asr_only"),
+    "tts_only": TaskSpec("tts_only", "train", "SpeechT5 TTS single-task baseline/control surface.", "tts_only"),
+    "full_shared_baseline": TaskSpec(
+        "full_shared_baseline",
         "train",
         "Faithful SpeechT5-style full-share unified row with official-base-initialized shared backbone and alignable route modules.",
-        "unified_speecht5_u3_full_share",
+        "full_shared_baseline",
     ),
-    "unified_speecht5_u_full": TaskSpec(
-        "unified_speecht5_u_full",
+    "shared_trunk_baseline": TaskSpec(
+        "shared_trunk_baseline",
         "train",
-        "SpeechT5-style full-share unified baseline with one shared central encoder-decoder backbone.",
-        "unified_speecht5_u_full",
+        "Matched shared-trunk unified row with private encoder edge blocks and private decoder tails around a shared semantic trunk.",
+        "shared_trunk_baseline",
+    ),
+    "private_tts_tail_control": TaskSpec(
+        "private_tts_tail_control",
+        "train",
+        "Control unified row that keeps the full-shared backbone while giving only TTS a factorized-sized private decoder tail.",
+        "private_tts_tail_control",
+    ),
+    "factorized_baseline": TaskSpec(
+        "factorized_baseline",
+        "train",
+        "Matched factorized unified row that preserves the active full-shared stack while changing only the decoder sharing boundary.",
+        "factorized_baseline",
     ),
 }
 
 
+TASK_NAME_ALIASES = {
+    "unified_speecht5_u3_full_share": "full_shared_baseline",
+}
+
+
+def resolve_canonical_task_name(task_name: str) -> str:
+    return TASK_NAME_ALIASES.get(task_name, task_name)
+
+
+def task_names_are_compatible(requested_task_name: str, checkpoint_task_name: str) -> bool:
+    return resolve_canonical_task_name(requested_task_name) == resolve_canonical_task_name(checkpoint_task_name)
+
+
 def get_task_spec(task_name: str) -> TaskSpec:
-    return TASK_SPECS[task_name]
+    return TASK_SPECS[resolve_canonical_task_name(task_name)]

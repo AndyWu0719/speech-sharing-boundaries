@@ -1,0 +1,5 @@
+defaults:
+  - tts_speecht5_warmstart_a1
+  - _self_
+
+name: tts_speecht5_warmstart
